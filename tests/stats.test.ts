@@ -6,7 +6,7 @@ const usage = (input: number, output: number, cacheRead: number, cacheWrite: num
 
 test("empty stats: zeros, hit rate 0 (no division by zero), no last turn", () => {
 	const s = createStats().summary();
-	assert.deepEqual(s, { turns: 0, spawns: 0, resumes: 0, restarts: { total: 0, byReason: {} }, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, hitRate: 0, warmRequests: 0, throwawayTurns: 0, last: undefined });
+	assert.deepEqual(s, { turns: 0, spawns: 0, resumes: 0, restarts: { total: 0, byReason: {} }, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, hitRate: 0, warmRequests: 0, throwawayTurns: 0, pings: { sent: 0, skipped: 0, failed: 0, cacheRead: 0, cacheWrite: 0 }, last: undefined });
 });
 
 test("aggregates turns, spawns, restarts by reason and token totals; hitRate = cacheRead / (input + cacheRead + cacheWrite)", () => {
@@ -103,4 +103,28 @@ test("statsText with latency: off names the switch; on without samples says so; 
 		"total: 900 / 1000 ms (n=2)",
 		"output rate: 80 tok/s median, 60 slowest 10% (n=2)",
 	].join("\n"));
+});
+
+test("keepalive pings are counted apart from real turns: sent, skipped, failed and the cache they read and wrote", () => {
+	const st = createStats();
+	st.record("A", { plan: "spawn", usage: usage(10, 5, 0, 90), stopReason: "stop" });
+	st.recordPing({ status: "ok", cacheRead: 90, cacheWrite: 4, input: 3, output: 2 });
+	st.recordPing({ status: "ok", cacheRead: 94, cacheWrite: 3, input: 3, output: 2 });
+	st.recordPing({ status: "skipped", cacheRead: 0, cacheWrite: 0, input: 0, output: 0, reason: "quota" });
+	st.recordPing({ status: "failed", cacheRead: 5, cacheWrite: 0, input: 0, output: 0, reason: "timeout" });
+	const s = st.summary();
+	assert.deepEqual(s.pings, { sent: 2, skipped: 1, failed: 1, cacheRead: 189, cacheWrite: 7 });
+	assert.deepEqual([s.turns, s.input, s.output, s.cacheRead, s.cacheWrite, s.hitRate, s.throwawayTurns, s.last?.plan], [1, 10, 5, 0, 90, 0, 0, "spawn"]);
+});
+
+test("statsText: one extra keepalive line only once a ping happened; the rest is unchanged", () => {
+	const st = createStats();
+	st.record("A", { plan: "spawn", usage: usage(10, 5, 0, 90) });
+	const base = "Claude relay stats: 1 turns · cache hit 0%\nprocess starts: 1 · restarts: 0\ncache warm requests answered locally: 0 · one-off requests: 0";
+	assert.equal(statsText(st.summary()), base);
+	st.recordPing({ status: "skipped", cacheRead: 0, cacheWrite: 0, input: 0, output: 0, reason: "quota" });
+	assert.equal(statsText(st.summary()), `${base}\ncache keepalive pings: 0 sent · 1 skipped · 0 failed · read 0 · written 0 tokens`);
+	st.recordPing({ status: "ok", cacheRead: 53500, cacheWrite: 120, input: 3, output: 2 });
+	st.recordPing({ status: "failed", cacheRead: 0, cacheWrite: 0, input: 0, output: 0, reason: "exit" });
+	assert.equal(statsText(st.summary()), `${base}\ncache keepalive pings: 1 sent · 1 skipped · 1 failed · read 53500 · written 120 tokens`);
 });

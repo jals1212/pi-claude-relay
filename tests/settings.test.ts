@@ -153,7 +153,7 @@ test("a later successful save of one switch does not undo an unsaved change of a
 }));
 
 test("completions offer timing and its on/off", () => {
-	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["notify", "stats", "timing", "status", "reset", "label"]);
+	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
 	assert.deepEqual(relayArgumentCompletions("ti")?.map((i) => i.value), ["timing"]);
 	assert.deepEqual(relayArgumentCompletions("timing ")?.map((i) => i.value), ["timing on", "timing off"]);
 	assert.equal(relayArgumentCompletions("timing on "), null);
@@ -326,4 +326,87 @@ test("/claude-relay stats shows only what is wired: no latency block without a t
 		runRelayCommand("stats", settings, ui, undefined, undefined);
 		assert.deepEqual(notes.at(-1), [COMMAND_USAGE, "warning"]);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// --- keepalive (cache warm pings) ---
+const KEEPALIVE_DEFAULTS = { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 };
+
+test("keepalive defaults: off, every 55 minutes, up to 180 minutes idle; a missing or corrupt file or block means the defaults", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	assert.deepEqual(createSettings(file).keepalive(), KEEPALIVE_DEFAULTS);
+	writeFileSync(file, "garbage");
+	assert.deepEqual(createSettings(file).keepalive(), KEEPALIVE_DEFAULTS);
+	for (const v of [true, "on", 1, null, [], "x"]) { writeFileSync(file, JSON.stringify({ keepalive: v })); assert.deepEqual(createSettings(file).keepalive(), KEEPALIVE_DEFAULTS, String(v)); }
+}));
+
+test("keepalive fields are read individually; an invalid value falls back to that field's default", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: 30, maxIdleMinutes: 120.5 } }));
+	assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 30, maxIdleMinutes: 120.5 });
+	for (const bad of ["on", 1, null, "true", {}]) {
+		writeFileSync(file, JSON.stringify({ keepalive: { enabled: bad, intervalMinutes: 30 } }));
+		assert.deepEqual(createSettings(file).keepalive(), { enabled: false, intervalMinutes: 30, maxIdleMinutes: 180 }, `enabled ${String(bad)}`);
+	}
+	for (const bad of ["30", 0, -5, 0.5, NaN, Infinity, null, true, [], {}]) {
+		writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: bad, maxIdleMinutes: bad } }));
+		assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 55, maxIdleMinutes: 180 }, `minutes ${String(bad)}`);
+	}
+}));
+
+test("keepalive() returns a copy", () => inTmp((dir) => {
+	const s = createSettings(join(dir, "s.json"));
+	s.keepalive().enabled = true;
+	assert.equal(s.keepalive().enabled, false);
+}));
+
+test("setKeepalive persists only `enabled` inside the block, keeps its other fields and unrelated keys, and a new store reads it back", () => inTmp((dir) => {
+	const file = join(dir, "nested", "s.json");
+	const s = createSettings(file);
+	assert.equal(s.setKeepalive(true), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { keepalive: { enabled: true } });
+	assert.equal(statSync(file).mode & 0o777, 0o600);
+	assert.deepEqual(createSettings(file).keepalive(), { ...KEEPALIVE_DEFAULTS, enabled: true });
+	writeFileSync(file, JSON.stringify({ other: { keep: 1 }, timing: true, keepalive: { enabled: false, intervalMinutes: 20, future: "x" } }));
+	assert.equal(s.setKeepalive(true), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: { keep: 1 }, timing: true, keepalive: { enabled: true, intervalMinutes: 20, future: "x" } });
+	assert.deepEqual(s.keepalive(), { enabled: true, intervalMinutes: 20, maxIdleMinutes: 180 });
+	assert.equal(s.setTiming(false), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).keepalive, { enabled: true, intervalMinutes: 20, future: "x" });
+}));
+
+test("a failed keepalive write reports false and applies in memory until restart", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	mkdirSync(file);
+	const s = createSettings(file);
+	assert.equal(s.setKeepalive(true), false);
+	assert.equal(s.keepalive().enabled, true);
+	assert.deepEqual(readdirSync(dir), ["s.json"]);
+}));
+
+test("/claude-relay keepalive shows the state, switches it on and off, and rejects anything else without touching the file", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	const s = createSettings(file);
+	const notes: [string, string | undefined][] = [];
+	const run = (args: string) => runRelayCommand(args, s, { notify: (m, t) => notes.push([m, t]) });
+	run("keepalive");
+	assert.deepEqual(notes.pop(), ["Claude relay cache keepalive: off (a ping every 55 min of idle time, up to 180 min)", "info"]);
+	run("keepalive on");
+	assert.deepEqual(notes.splice(0), [["Claude relay cache keepalive: on (a ping every 55 min of idle time, up to 180 min)", "info"]]);
+	assert.equal(s.keepalive().enabled, true);
+	const saved = readFileSync(file, "utf8");
+	for (const bad of ["keepalive maybe", "keepalive on now", "keepalive 5"]) {
+		run(bad);
+		assert.deepEqual(notes.splice(0), [[COMMAND_USAGE, "warning"]], bad);
+		assert.equal(readFileSync(file, "utf8"), saved, bad);
+	}
+	run("keepalive OFF");
+	assert.deepEqual(notes.splice(0), [["Claude relay cache keepalive: off (a ping every 55 min of idle time, up to 180 min)", "info"]]);
+	assert.equal(s.keepalive().enabled, false);
+	assert.match(COMMAND_USAGE, /keepalive \[on\|off\]/);
+}));
+
+test("completions offer keepalive and its on/off", () => {
+	assert.deepEqual(relayArgumentCompletions("keep")?.map((i) => i.value), ["keepalive"]);
+	assert.deepEqual(relayArgumentCompletions("keepalive ")?.map((i) => i.value), ["keepalive on", "keepalive off"]);
+	assert.equal(relayArgumentCompletions("keepalive on "), null);
 });

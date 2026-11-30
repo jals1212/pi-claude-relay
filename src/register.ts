@@ -3,6 +3,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createRelayProvider, type PiAiFns, type TurnReport } from "./provider.ts";
 import { createSession, type RelaySession, type TurnInfo } from "./session.ts";
+import type { PingReport } from "./keepalive.ts";
+import type { KeepaliveSettings } from "./settings.ts";
 import { createMcpHost } from "./mcp-host.ts";
 import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts } from "./claude-process.ts";
 import { createRateLimitHandler, STATUS_ID } from "./rate-limit.ts";
@@ -28,8 +30,8 @@ export interface RegisterDeps {
 	timingFile?: string;
 	/** Test seam: replaces the pi-tui loader of the `/claude-relay` menu. */
 	loadTuiLib?: () => Promise<TuiLib>;
-	/** Test seam: replaces the claude-backed session factory. */
-	newSession?: (key: string, onTurn: (info: TurnInfo) => void) => RelaySession;
+	/** Test seam: replaces the claude-backed session factory. `keepalive` is what a session needs to keep its prompt cache warm (the setting and the ping report sink). */
+	newSession?: (key: string, onTurn: (info: TurnInfo) => void, keepalive: { keepalive: () => KeepaliveSettings; onKeepalive: (report: PingReport) => void }) => RelaySession;
 }
 
 /** `PI_CLAUDE_RELAY_DEBUG_LOG=<file>`: one JSON line per settled turn, hashes and counts only (never prompt text, tool arguments, credentials or the MCP URL); a failed turn adds its error message and the shapes of claude's last events. */
@@ -80,10 +82,12 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	sweepStaleTranscripts(configDir, STALE_TRANSCRIPT_MS);
 	const timing = createTiming({ file: deps.timingFile ?? join(agentHome, "claude-relay-timing.jsonl"), enabled: () => settings.timing() });
 	const writeDebugLog = debugLogWriter(env);
+	// The pings of a session are counted by the provider's stats (they are not turns); the provider exists by the time a session is created.
+	const keepalive = { keepalive: () => settings.keepalive(), onKeepalive: (report: PingReport) => provider.stats.recordPing(report) };
 	const provider = createRelayProvider({
 		piAi: deps.piAi,
 		cwd: deps.cwd ?? (() => process.cwd()),
-		newSession: deps.newSession ?? ((_key, onTurn) => createSession({ spawn: (o) => spawnClaude(o, undefined, configDir), removeTranscripts: (ids) => removeTranscriptsLater(configDir, ids), createHost: (tools) => createMcpHost({ tools }), api: API, provider: PROVIDER, onTurn, timing: () => settings.timing() })),
+		newSession: (key, onTurn) => (deps.newSession ?? ((_key, turn, ka) => createSession({ spawn: (o) => spawnClaude(o, undefined, configDir), removeTranscripts: (ids) => removeTranscriptsLater(configDir, ids), createHost: (tools) => createMcpHost({ tools }), api: API, provider: PROVIDER, onTurn: turn, timing: () => settings.timing(), ...ka })))(key, onTurn, keepalive),
 		onTurn: (report) => { writeDebugLog(report); timing.record(report); },
 	});
 	pi.registerProvider(PROVIDER, providerConfig(provider.streamSimple) as any);
@@ -93,7 +97,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	const rateLimit = createRateLimitHandler({ notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
 	pi.on("after_provider_response", rateLimit as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay settings menu (no arguments), stats (prompt cache and latency), the latency timing switch and usage in the status bar: /claude-relay [notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap]]",
+		description: "Claude relay settings menu (no arguments), stats (prompt cache and latency), the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
 			// No arguments in an interactive Pi: the settings menu; anywhere else (or if it cannot open) the text command.

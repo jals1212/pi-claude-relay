@@ -5,6 +5,8 @@ import { createTurnMapper, claudeToolName, type RelayEvent, type TurnMapper, typ
 import { planTurn, continuesSnapshot, restartPlan, restartCategory, restartChanges, fingerprint, renderTranscript, type Plan, type PiMessage, type Snapshot, type SessionConfig, type PiContent } from "./sync.ts";
 import type { McpHost, PiTool } from "./mcp-host.ts";
 import { retryableRateLimitMessage } from "./rate-limit.ts";
+import { createKeepalive, type PingReport } from "./keepalive.ts";
+import type { KeepaliveSettings } from "./settings.ts";
 
 export const TOOL_PREFIX = "mcp__pi__";
 
@@ -36,6 +38,8 @@ export interface SpawnOptions {
 	sessionId?: string;
 	/** Continue the claude session with this id (`--resume`) in a new process. With neither field the process is a throwaway (`--no-session-persistence`). */
 	resume?: string;
+	/** With `resume`: continue it in a NEW session (`--fork-session`), leaving the original's history and transcript untouched. */
+	fork?: boolean;
 }
 
 export interface ClaudeProc {
@@ -118,6 +122,10 @@ export interface SessionDeps {
 	setTimer?: (callback: () => void, ms: number) => () => void;
 	/** Best-effort removal of the transcript files of these claude session ids (see `removeSessionTranscripts`). Called when the session closes and when a flattened replay replaces a session. */
 	removeTranscripts?: (sessionIds: string[]) => void;
+	/** The cache keepalive settings (see `createKeepalive`); read when the session goes idle and whenever a ping is due. Absent: no pings. */
+	keepalive?: () => KeepaliveSettings;
+	/** Called once per ping (ok, skipped or failed), never through `onTurn`. Observer errors are ignored. */
+	onKeepalive?: (report: PingReport) => void;
 }
 
 export interface RelaySession {
@@ -130,7 +138,7 @@ export interface RelaySession {
 }
 
 /** Launch inputs for claude. The system prompt and MCP config (which holds the secret MCP URL) travel in private files, never argv: argv is visible to every local user through `ps`, and Linux caps one argument at 128 KiB. */
-export interface ClaudeArgsOptions { model: string; effort: string; toolNames: string[]; systemPromptFile: string; mcpConfigFile: string; sessionId?: string; resume?: string }
+export interface ClaudeArgsOptions { model: string; effort: string; toolNames: string[]; systemPromptFile: string; mcpConfigFile: string; sessionId?: string; resume?: string; fork?: boolean }
 
 /** How long claude waits for one Pi tool call, in ms (24 h): Pi tools (reviews, CI, subagents) can run for a long time without output. */
 export const TOOL_CALL_TIMEOUT_MS = 86_400_000;
@@ -156,7 +164,7 @@ export function claudeSystemPrompt(systemPrompt: string, toolNames: readonly str
 
 export function buildClaudeArgs(o: ClaudeArgsOptions): string[] {
 	// Session persistence stays on for relay sessions so a lost process can be continued with `--resume`; one-off requests keep it off.
-	const persistence = o.resume ? ["--resume", o.resume] : o.sessionId ? ["--session-id", o.sessionId] : ["--no-session-persistence"];
+	const persistence = o.resume ? ["--resume", o.resume, ...(o.fork ? ["--fork-session"] : [])] : o.sessionId ? ["--session-id", o.sessionId] : ["--no-session-persistence"];
 	const args = [
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose",
 		"--tools", "", "--strict-mcp-config", "--mcp-config", o.mcpConfigFile,
@@ -229,6 +237,11 @@ function markEvent(m: Mark, type: RelayEvent["type"]) {
 interface Mark { marks: Omit<TurnTiming, "model" | "settle">; at: () => number }
 
 export function createSession(deps: SessionDeps): RelaySession {
+	const keepalive = createKeepalive({
+		settings: () => deps.keepalive?.(), spawn: deps.spawn, createHost: deps.createHost, setTimer: deps.setTimer ?? defaultTimer, now: deps.now ?? Date.now,
+		removeTranscripts: (ids) => deps.removeTranscripts?.(ids), report: deps.onKeepalive,
+		api: deps.api, provider: deps.provider, toolPrefix: TOOL_PREFIX, isSessionId: (id): id is string => typeof id === "string" && SESSION_ID_PATTERN.test(id),
+	});
 	let proc: ClaudeProc | undefined;
 	let host: McpHost | undefined;
 	/** What claude's session knows. Kept when the process is lost, so a restart can resume the session; cleared only when a flattened replay starts a new one. */
@@ -285,6 +298,7 @@ export function createSession(deps: SessionDeps): RelaySession {
 	const GONE_TIMEOUT_MS = 1500;
 
 	async function teardown(reason = "Claude relay session restarted", hard = false) {
+		keepalive.disarm(hard); // a ping must not outlive the process whose session it forks
 		owed = 0;
 		steers.clear();
 		discards = 0;
@@ -368,6 +382,7 @@ export function createSession(deps: SessionDeps): RelaySession {
 		if (v?.type === "rate_limit_event") {
 			const info = v.rate_limit_info;
 			lastRateStatus = info?.status;
+			keepalive.noteRateLimit(info);
 			deps.onRateLimit?.(info);
 			(active?.onRateLimit ?? lastOnRateLimit)?.(info);
 			return;
@@ -499,6 +514,7 @@ export function createSession(deps: SessionDeps): RelaySession {
 	};
 
 	async function stream(req: StreamRequest, emit: (e: RelayEvent) => void) {
+		keepalive.disarm(); // a real request never waits for a ping: it kills the fork and takes over
 		let mark: Mark | undefined;
 		try {
 			if (deps.timing?.()) { const clock = deps.clock ?? (() => performance.now()); const t0 = clock(); mark = { marks: {}, at: () => clock() - t0 }; }
@@ -650,6 +666,11 @@ export function createSession(deps: SessionDeps): RelaySession {
 			await teardown();
 			// A resumed session that fails its turn may be the cause (a history claude rejects): never resume it again, replay instead.
 			if (info.resumed) discardSession();
+		}
+		if (!req.throwaway && m.stopReason === "stop" && proc && sessionId) {
+			// The session is idle with a warm cache: keep it warm. The launch inputs of this request are what a fork needs.
+			const launch = { credential, model: req.model, systemPrompt: req.systemPrompt, tools: req.tools, effort: req.effort, cwd: req.cwd };
+			keepalive.arm(() => (proc && sessionId && !active && !draining ? { sessionId, launch } : undefined));
 		}
 		if (deps.onTurn) {
 			const { input, output, cacheRead, cacheWrite } = m.usage;

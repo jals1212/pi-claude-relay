@@ -167,6 +167,20 @@ test("spawnClaude passes --session-id for a new relay session, --resume for a re
 	assert.ok(throwaway.includes("--no-session-persistence") && !throwaway.includes("--session-id") && !throwaway.includes("--resume"));
 });
 
+test("spawnClaude passes --fork-session with --resume only when asked to fork", async () => {
+	const bin = fakeBin();
+	const run = async (extra: object) => {
+		const proc = spawnClaude({ ...opts, ...extra }, bin, configDir);
+		const first = await within(new Promise<any>((resolve) => proc.onLine(resolve)), "first line");
+		proc.kill();
+		return first.argv as string[];
+	};
+	const forked = await run({ resume: ID_B, fork: true });
+	assert.deepEqual(forked.slice(forked.indexOf("--resume"), forked.indexOf("--resume") + 3), ["--resume", ID_B, "--fork-session"]);
+	assert.ok(!forked.includes("--session-id") && !forked.includes("--no-session-persistence"));
+	assert.ok(!(await run({ resume: ID_B })).includes("--fork-session"));
+});
+
 function transcriptDirs() {
 	const config = mkdtempSync(join(tmpdir(), "relay-transcripts-"));
 	scratch.push(config);

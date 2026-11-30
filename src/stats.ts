@@ -2,6 +2,7 @@
 // of the input came from Anthropic's cache; and the text of `/claude-relay stats`, which appends the latency block that
 // timing.ts formats. Pure: no I/O and no Pi imports here (timing.ts, imported for that block, appends its log file).
 import type { TurnInfo } from "./session.ts";
+import type { PingReport } from "./keepalive.ts";
 import { latencyLines, type TimingSummary } from "./timing.ts";
 
 export type LastTurn = TurnInfo & { sessionKey: string };
@@ -22,12 +23,16 @@ export interface StatsSummary {
 	warmRequests: number;
 	/** Turns of throwaway sessions (compaction, summaries); kept out of the totals above. */
 	throwawayTurns: number;
+	/** Cache keepalive pings, kept out of every figure above. `sent` are the pings that completed, `failed` those that ran and did not; the cache figures add up both (a failed ping can still have read or written cache). */
+	pings: { sent: number; skipped: number; failed: number; cacheRead: number; cacheWrite: number };
 	last: LastTurn | undefined;
 }
 
 export interface Stats {
 	record(sessionKey: string, info: TurnInfo, opts?: { throwaway?: boolean }): void;
 	recordWarm(): void;
+	/** One cache keepalive ping (see `SessionDeps.onKeepalive`). */
+	recordPing(report: PingReport): void;
 	summary(): StatsSummary;
 }
 
@@ -36,6 +41,7 @@ export function createStats(): Stats {
 	const byReason: Record<string, number> = {};
 	let restartTotal = 0;
 	let last: LastTurn | undefined;
+	const pings = { sent: 0, skipped: 0, failed: 0, cacheRead: 0, cacheWrite: 0 };
 	return {
 		record(sessionKey, info, opts) {
 			if (opts?.throwaway) { throwawayTurns++; return; }
@@ -54,12 +60,18 @@ export function createStats(): Stats {
 			last = { sessionKey, ...info };
 		},
 		recordWarm() { warmRequests++; },
+		recordPing(report) {
+			if (report.status === "ok") pings.sent++;
+			else if (report.status === "skipped") pings.skipped++;
+			else pings.failed++;
+			pings.cacheRead += report.cacheRead; pings.cacheWrite += report.cacheWrite;
+		},
 		summary() {
 			const denominator = input + cacheRead + cacheWrite;
 			return {
 				turns, spawns, resumes, restarts: { total: restartTotal, byReason: { ...byReason } },
 				input, output, cacheRead, cacheWrite, hitRate: denominator > 0 ? cacheRead / denominator : 0,
-				warmRequests, throwawayTurns, last: last && { ...last },
+				warmRequests, throwawayTurns, pings: { ...pings }, last: last && { ...last },
 			};
 		},
 	};
@@ -85,5 +97,6 @@ function cacheLines(s: StatsSummary): string[] {
 		`Claude relay stats: ${s.turns} turns · cache hit ${Math.round(s.hitRate * 100)}%`,
 		`process starts: ${s.spawns} · restarts: ${restarts}${s.resumes > 0 ? ` · resumed: ${s.resumes}` : ""}`,
 		`cache warm requests answered locally: ${s.warmRequests} · one-off requests: ${s.throwawayTurns}`,
+		...(s.pings.sent + s.pings.skipped + s.pings.failed > 0 ? [`cache keepalive pings: ${s.pings.sent} sent · ${s.pings.skipped} skipped · ${s.pings.failed} failed · read ${s.pings.cacheRead} · written ${s.pings.cacheWrite} tokens`] : []),
 	];
 }

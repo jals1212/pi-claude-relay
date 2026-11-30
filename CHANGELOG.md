@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Cache keepalive (off by default): `/claude-relay keepalive on` (or `"keepalive": { "enabled": true }` in `claude-relay-settings.json`, with `intervalMinutes`, default 55, and `maxIdleMinutes`, default 180) makes an idle Pi session ping a throwaway fork of its `claude` session (`--resume <id> --fork-session`, the session's exact launch arguments, one `Reply with exactly: ok` line) before Anthropic's one-hour prompt cache expires, so the next message still reads the cached prefix instead of rewriting it after a long pause. Pings stop after the idle cap, while the quota is exhausted, and when the session closes; they never change the session's history, id or stats of real turns, and the fork's transcript is removed. Each ping costs one cache read plus a few tokens of your usage. `/claude-relay stats` gains a `cache keepalive pings` line (sent, skipped, failed, cache read and written) once a ping happened.
+
 ## 0.4.3
 
 ### Fixed

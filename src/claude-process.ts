@@ -67,7 +67,7 @@ export function spawnClaude(opts: SpawnOptions, bin = process.env.PI_CLAUDE_RELA
 	const files = writeLaunchFiles(opts);
 	let child: ReturnType<typeof spawn>;
 	try {
-		const args = buildClaudeArgs({ model: opts.model, effort: opts.effort, toolNames: opts.toolNames, systemPromptFile: files.systemPromptFile, mcpConfigFile: files.mcpConfigFile, sessionId: opts.sessionId, resume: opts.resume });
+		const args = buildClaudeArgs({ model: opts.model, effort: opts.effort, toolNames: opts.toolNames, systemPromptFile: files.systemPromptFile, mcpConfigFile: files.mcpConfigFile, sessionId: opts.sessionId, resume: opts.resume, fork: opts.fork });
 		child = spawn(bin, args, { cwd: opts.cwd, env: buildChildEnv(process.env, opts.credential, configDir), stdio: ["pipe", "pipe", "pipe"] });
 	} catch (e) { files.cleanup(); throw e; }
 	let stderr = "";

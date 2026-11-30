@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap]";
+const USAGE = "Usage: /claude-relay notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -149,11 +149,12 @@ test("registers the claude-relay command with a description and argument complet
 		assert.equal(typeof cmd.handler, "function");
 		assert.equal(typeof cmd.description, "string");
 		const labels = (items: any) => (items ?? []).map((i: any) => i.value);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["notify", "stats", "timing", "status", "reset", "label"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("status ")), ["status on", "status off"]);
 		assert.match(cmd.description, /status/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
 		assert.ok(/timing/.test(cmd.description) && /notify/.test(cmd.description) && /stats/.test(cmd.description));
+		assert.match(cmd.description, /keepalive/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("st")), ["stats", "status"]);
 		assert.equal(await cmd.getArgumentCompletions("stats "), null);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("notify ")), ["notify warning", "notify limit"]);
@@ -734,4 +735,33 @@ test("the /claude-relay menu toggle updates the live footer without a restart", 
 		list.onChange("status.usage", "on");
 		assert.deepEqual(s.status.at(-1), ["claude-relay", USAGE_LINE]);
 	} finally { t.done(); }
+});
+
+
+// --- cache keepalive wiring ---
+test("sessions get the keepalive setting and a report sink that feeds /claude-relay stats; the stats line appears only after a ping", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
+	try {
+		const f = fakePi();
+		let ka: any;
+		const provider = registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: join(dir, "s.json"), configDir: join(dir, "cfg"), newSession: (_key, _onTurn, keepalive) => { ka = keepalive; return { async stream() {}, async close() {}, closeNow() {} } as any; } })!;
+		const notes: [string, string | undefined][] = [];
+		const ctx = { ui: { notify: (m: string, t?: string) => notes.push([m, t]) } };
+		const command = (args: string) => f.commands["claude-relay"].handler(args, ctx);
+		provider.streamSimple(claudeModel, { messages: [{ role: "user", content: "x", timestamp: 1 }] } as any, { sessionId: "main" } as any);
+		await flush();
+		assert.deepEqual(ka.keepalive(), { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 });
+		await command("keepalive on");
+		assert.deepEqual(notes.pop(), ["Claude relay cache keepalive: on (a ping every 55 min of idle time, up to 180 min)", "info"]);
+		assert.equal(ka.keepalive().enabled, true, "the session reads the live setting");
+		await command("stats");
+		assert.doesNotMatch(notes.pop()![0], /keepalive/);
+		ka.onKeepalive({ status: "ok", input: 3, output: 2, cacheRead: 50000, cacheWrite: 120 });
+		ka.onKeepalive({ status: "skipped", reason: "quota", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		await command("stats");
+		const [text, type] = notes.pop()!;
+		assert.equal(type, "info");
+		assert.equal(text.split("\n")[0], "Claude relay stats: 0 turns · cache hit 0%");
+		assert.equal(text.split("\n")[3], "cache keepalive pings: 1 sent · 1 skipped · 0 failed · read 50000 · written 120 tokens");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

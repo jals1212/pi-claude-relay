@@ -82,15 +82,17 @@ class ManualTimers {
 	set = (cb: () => void, ms: number) => { const t = { cb, ms, cancelled: false }; this.pending.push(t); return () => { t.cancelled = true; }; };
 	live() { return this.pending.filter((t) => !t.cancelled); }
 	fire() { for (const t of this.live()) { t.cancelled = true; t.cb(); } }
+	/** Runs only the live timers set for `ms`. */
+	fireMs(ms: number) { for (const t of this.live().filter((x) => x.ms === ms)) { t.cancelled = true; t.cb(); } }
 }
 
-function setup(hooks: { spawnError?: Error; prepareHost?: (h: FakeHost) => void; onTurn?: (info: TurnInfo) => void; timers?: ManualTimers; removeTranscripts?: (ids: string[]) => void; timing?: () => boolean; clock?: () => number } = {}) {
+function setup(hooks: { spawnError?: Error; prepareHost?: (h: FakeHost) => void; onTurn?: (info: TurnInfo) => void; timers?: ManualTimers; removeTranscripts?: (ids: string[]) => void; timing?: () => boolean; clock?: () => number; keepalive?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number }; onKeepalive?: (r: any) => void; now?: () => number } = {}) {
 	const procs: FakeProc[] = [];
 	const hosts: FakeHost[] = [];
 	const session = createSession({
 		spawn: (o) => { if (hooks.spawnError) throw hooks.spawnError; const p = new FakeProc(o); procs.push(p); return p; },
 		createHost: (t) => { const h = new FakeHost(t); hooks.prepareHost?.(h); hosts.push(h); return h as any; },
-		api: "anthropic-messages", provider: "anthropic", now: () => 5, onTurn: hooks.onTurn,
+		api: "anthropic-messages", provider: "anthropic", now: hooks.now ?? (() => 5), onTurn: hooks.onTurn, keepalive: hooks.keepalive, onKeepalive: hooks.onKeepalive,
 		setTimer: hooks.timers?.set, removeTranscripts: hooks.removeTranscripts, timing: hooks.timing, clock: hooks.clock,
 	});
 	return { session, procs, hosts };
@@ -1717,4 +1719,350 @@ test("wouldContinue: after a settled turn, a request with another system prompt 
 	assert.equal(session.wouldContinue!({ ...base, systemPrompt: "Other", apiKey: undefined, messages: [u("x")] }), true);
 	assert.equal(procs.length, 1);
 	assert.equal(procs[0].killed, false);
+});
+
+
+// --- cache keepalive ---
+const KA_ON = () => ({ enabled: true, intervalMinutes: 55, maxIdleMinutes: 180 });
+const PING_MS = 55 * 60_000;
+const MIN = 60_000;
+const PING_USAGE = { input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 120 };
+const T0 = 1_700_000_000_000;
+
+/** A session with the keepalive on, a controllable clock, and every callback recorded. */
+function kaSetup(hooks: { keepalive?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number } } = {}) {
+	const timers = new ManualTimers();
+	const clock = { now: T0 };
+	const pings: any[] = [];
+	const infos: TurnInfo[] = [];
+	const removed: string[][] = [];
+	const s = setup({ timers, now: () => clock.now, keepalive: hooks.keepalive ?? KA_ON, onKeepalive: (r) => pings.push(structuredClone(r)), onTurn: (i) => infos.push(structuredClone(i)), removeTranscripts: (ids) => removed.push([...ids]) });
+	/** One real turn that settles with `stop`; returns the assistant message for the next request. */
+	const real = async (history: PiMessage[], text: string, extra: Partial<typeof base> & { signal?: AbortSignal; throwaway?: boolean } = {}) => {
+		const events = await turn(s.session, [...history, u(text)], () => cachedText(s.procs[0], "m" + history.length, USAGE_A), extra as any);
+		s.procs[0].emit({ type: "result", subtype: "success", is_error: false });
+		return [...history, u(text), (events.at(-1) as any).message] as PiMessage[];
+	};
+	return { ...s, timers, clock, pings, infos, removed, real };
+}
+const pingTimers = (timers: ManualTimers) => timers.live().filter((t) => t.ms === PING_MS);
+/** Fires the idle timer and lets the fork's host start and its process spawn. */
+async function firePing(timers: ManualTimers) { timers.fireMs(PING_MS); await tick(); await tick(); }
+/** The fork answers like claude: init, one cached message, its result. */
+function forkAnswers(p: FakeProc, id = UUID_Y) {
+	p.emit(initLine(id));
+	cachedText(p, "ping", PING_USAGE);
+	p.emit({ type: "result", subtype: "success", is_error: false });
+}
+
+test("buildClaudeArgs: `fork` adds --fork-session right after --resume; resume alone, a new session id and a throwaway are unchanged", () => {
+	const o = { model: "m", effort: "medium", toolNames: ["read"], systemPromptFile: "/s", mcpConfigFile: "/c" };
+	const at = (args: string[], flag: string) => args.indexOf(flag);
+	const forked = buildClaudeArgs({ ...o, resume: "R", fork: true });
+	assert.deepEqual(forked.slice(at(forked, "--resume"), at(forked, "--resume") + 3), ["--resume", "R", "--fork-session"]);
+	const resumed = buildClaudeArgs({ ...o, resume: "R" });
+	assert.equal(resumed.includes("--fork-session"), false);
+	assert.deepEqual(forked.filter((a) => a !== "--fork-session"), resumed);
+	assert.equal(buildClaudeArgs({ ...o, sessionId: "S", fork: true }).includes("--fork-session"), false, "fork only means something with resume");
+	assert.deepEqual(buildClaudeArgs(o).slice(at(buildClaudeArgs(o), "--no-session-persistence"), at(buildClaudeArgs(o), "--no-session-persistence") + 1), ["--no-session-persistence"]);
+});
+
+test("keepalive arms one idle timer after a real turn that stopped, only while enabled", async () => {
+	const k = kaSetup();
+	assert.equal(k.timers.live().length, 0);
+	await k.real([], "hola");
+	assert.deepEqual(k.timers.live().map((t) => t.ms), [PING_MS]);
+	assert.equal(k.procs.length, 1);
+	assert.deepEqual(k.pings, []);
+});
+
+test("keepalive reads the interval from the setting when it arms", async () => {
+	const k = kaSetup({ keepalive: () => ({ enabled: true, intervalMinutes: 20, maxIdleMinutes: 60 }) });
+	await k.real([], "hola");
+	assert.deepEqual(k.timers.live().map((t) => t.ms), [20 * MIN]);
+});
+
+test("no keepalive timer while disabled; the setting is read at arm time", async () => {
+	let enabled = false;
+	const k = kaSetup({ keepalive: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
+	const h1 = await k.real([], "hola");
+	assert.equal(k.timers.live().length, 0);
+	enabled = true;
+	await k.real(h1, "otra");
+	assert.deepEqual(k.timers.live().map((t) => t.ms), [PING_MS]);
+});
+
+test("no keepalive timer without the setting wired, for a throwaway request, or after a toolUse or error turn", async () => {
+	// no `keepalive` dep at all: nothing armed
+	const t0 = new ManualTimers();
+	const none = setup({ timers: t0 });
+	await turn(none.session, [u("hola")], () => cachedText(none.procs[0], "m1", USAGE_A));
+	assert.equal(t0.live().length, 0);
+
+	const throwaway = kaSetup();
+	await turn(throwaway.session, [u("resume esto")], () => cachedText(throwaway.procs[0], "m1", USAGE_A), { throwaway: true } as any);
+	assert.equal(throwaway.timers.live().length, 0);
+
+	const tool = kaSetup();
+	await turn(tool.session, [u("lee")], () => tool.procs[0].toolUse("m1", "t1", "read", { path: "a" }));
+	assert.equal(tool.timers.live().filter((t) => t.ms === PING_MS).length, 0);
+
+	const failing = kaSetup();
+	await turn(failing.session, [u("hola")], () => failing.procs[0].emit({ type: "result", subtype: "success", is_error: true, result: "boom" }));
+	assert.equal(failing.timers.live().length, 0);
+});
+
+test("a ping forks the live session: same launch args plus resume and fork, one user line, usage reported, fork killed and its transcript removed", async () => {
+	const k = kaSetup();
+	await k.real([], "hola");
+	const mainId = k.procs[0].opts.sessionId!;
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 2);
+	assert.equal(k.hosts.length, 2);
+	assert.equal(k.hosts[1].started, true);
+	assert.deepEqual(k.hosts[1].tools, tools);
+	assert.notEqual(k.hosts[1], k.hosts[0]);
+	const o = k.procs[1].opts;
+	const { sessionId: _own, ...launchArgs } = k.procs[0].opts;
+	assert.deepEqual(o, { ...launchArgs, mcpUrl: k.hosts[1].url, resume: mainId, fork: true });
+	assert.equal(o.model, "claude-sonnet-5-5");
+	assert.equal(o.systemPrompt, "SYS");
+	assert.equal(o.effort, "medium");
+	assert.equal(o.cwd, "/w");
+	assert.deepEqual(o.toolNames, ["read"]);
+	assert.deepEqual(k.procs[1].written, [userLineOf("Reply with exactly: ok")]);
+	assert.equal(k.procs[1].killed, false, "still running until its result");
+
+	forkAnswers(k.procs[1]);
+	await tick();
+	assert.deepEqual(k.pings, [{ status: "ok", input: 3, output: 2, cacheRead: 50_000, cacheWrite: 120 }]);
+	assert.equal(k.procs[1].killed, true);
+	assert.equal(k.hosts[1].closed, true);
+	assert.deepEqual(k.removed, [[UUID_Y]]);
+	assert.equal(k.procs[0].killed, false);
+	assert.equal(k.hosts[0].closed, false);
+	assert.deepEqual(k.procs[0].written, [userLineOf("hola")]);
+	assert.equal(k.infos.length, 1, "a ping is not a turn");
+	assert.deepEqual(pingTimers(k.timers).length, 1, "re-armed for the next interval");
+});
+
+test("a ping never touches the session: the next real turn is a plain send on the first process and closing removes only the real session's transcript", async () => {
+	const k = kaSetup();
+	const h1 = await k.real([], "hola");
+	const mainId = k.procs[0].opts.sessionId!;
+	await firePing(k.timers);
+	forkAnswers(k.procs[1]);
+	await tick();
+	const events = await turn(k.session, [...h1, u("y?")], () => cachedText(k.procs[0], "m2", USAGE_B));
+	assert.equal(k.procs.length, 2, "no new process for the real turn");
+	assert.equal(k.hosts.length, 2);
+	assert.deepEqual(k.procs[0].written, [userLineOf("hola"), userLineOf("y?")]);
+	assert.deepEqual(k.infos.map((i) => i.plan), ["spawn", "send"]);
+	assert.equal((events.at(-1) as any).message.stopReason, "stop");
+	assert.equal(k.procs[1].written.length, 1);
+	k.removed.length = 0;
+	await k.session.close();
+	assert.deepEqual(k.removed, [[mainId]], "the fork's id is not part of the session");
+});
+
+test("a ping that finds the quota rejected until a future reset is skipped and re-armed; once the reset passed it runs", async () => {
+	const k = kaSetup();
+	await k.real([], "hola");
+	k.procs[0].emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: T0 / 1000 + 3600 } });
+	k.clock.now = T0 + 55 * MIN;
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 1);
+	assert.equal(k.hosts.length, 1);
+	assert.deepEqual(k.pings, [{ status: "skipped", reason: "quota", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }]);
+	assert.equal(pingTimers(k.timers).length, 1, "re-armed");
+	k.clock.now = T0 + 110 * MIN;
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 2, "reset passed: the ping runs");
+	assert.equal(k.procs[1].opts.fork, true);
+	forkAnswers(k.procs[1]);
+	await tick();
+	assert.deepEqual(k.pings.map((p) => p.status), ["skipped", "ok"]);
+});
+
+test("a rejected status whose reset time is already past, or an allowed one, does not stop the ping", async () => {
+	for (const info of [{ status: "rejected", resetsAt: T0 / 1000 - 10 }, { status: "allowed", resetsAt: T0 / 1000 + 9999 }]) {
+		const k = kaSetup();
+		await k.real([], "hola");
+		k.procs[0].emit({ type: "rate_limit_event", rate_limit_info: info });
+		await firePing(k.timers);
+		assert.equal(k.procs.length, 2, JSON.stringify(info));
+	}
+});
+
+test("pings stop once the idle time reaches the cap, until the next real turn", async () => {
+	const k = kaSetup();
+	const h1 = await k.real([], "hola");
+	k.clock.now = T0 + 55 * MIN;
+	await firePing(k.timers);
+	forkAnswers(k.procs[1]);
+	await tick();
+	assert.equal(pingTimers(k.timers).length, 1);
+	k.clock.now = T0 + 180 * MIN;
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 2, "no ping at the cap");
+	assert.equal(k.timers.live().length, 0, "no more timers");
+	assert.deepEqual(k.pings.map((p) => p.status), ["ok"], "stopping is not reported as a skipped ping");
+	await k.real(h1, "de vuelta");
+	assert.equal(pingTimers(k.timers).length, 1, "a real turn starts a new idle period");
+});
+
+test("a keepalive switched off while idle stops the pings at the next due time", async () => {
+	let enabled = true;
+	const k = kaSetup({ keepalive: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
+	await k.real([], "hola");
+	enabled = false;
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 1);
+	assert.equal(k.timers.live().length, 0);
+	assert.deepEqual(k.pings, []);
+});
+
+test("a real request during a ping does not wait for it: the fork is killed and reported, and the turn runs on the first process", async () => {
+	const k = kaSetup();
+	const h1 = await k.real([], "hola");
+	await firePing(k.timers);
+	k.procs[1].emit(initLine(UUID_Y));
+	assert.equal(k.procs[1].killed, false);
+	const events = await turn(k.session, [...h1, u("ya")], () => cachedText(k.procs[0], "m2", USAGE_B));
+	assert.equal(k.procs[1].killed, true);
+	assert.equal(k.hosts[1].closed, true);
+	assert.deepEqual(k.pings.map((p) => [p.status, p.reason]), [["failed", "interrupted"]]);
+	assert.deepEqual(k.removed, [[UUID_Y]]);
+	assert.deepEqual(k.procs[0].written, [userLineOf("hola"), userLineOf("ya")]);
+	assert.equal((events.at(-1) as any).message.stopReason, "stop");
+	assert.equal(k.procs.length, 2);
+	// whatever the dead fork still writes is ignored
+	cachedText(k.procs[1], "late", PING_USAGE);
+	k.procs[1].emit({ type: "result", subtype: "success", is_error: false });
+	await tick();
+	assert.equal(k.pings.length, 1);
+});
+
+test("a stream() start disarms the idle timer", async () => {
+	const k = kaSetup();
+	const h1 = await k.real([], "hola");
+	const p = k.session.stream({ ...base, messages: [...h1, u("ya")] }, () => {});
+	await tick();
+	assert.equal(k.timers.live().length, 0);
+	cachedText(k.procs[0], "m2", USAGE_B);
+	await p;
+});
+
+test("close, closeNow and a lost process disarm the idle timer", async () => {
+	const a = kaSetup();
+	await a.real([], "hola");
+	await a.session.close();
+	assert.equal(a.timers.live().length, 0);
+	const b = kaSetup();
+	await b.real([], "hola");
+	b.session.closeNow();
+	assert.equal(b.timers.live().length, 0);
+	const c = kaSetup();
+	await c.real([], "hola");
+	c.procs[0].exit(1, "died");
+	await tick();
+	assert.equal(c.timers.live().length, 0);
+});
+
+test("closeNow kills a ping in flight (hard) and closes its host; close does too", async () => {
+	const a = kaSetup();
+	await a.real([], "hola");
+	await firePing(a.timers);
+	a.session.closeNow();
+	assert.equal(a.procs[1].killed, true);
+	assert.equal(a.procs[1].hardKilled, true);
+	assert.equal(a.procs[0].hardKilled, true);
+	await tick();
+	assert.equal(a.hosts[1].closed, true);
+
+	const b = kaSetup();
+	await b.real([], "hola");
+	await firePing(b.timers);
+	await b.session.close();
+	assert.equal(b.procs[1].killed, true);
+	assert.equal(b.hosts[1].closed, true);
+	assert.equal(b.timers.live().length, 0, "nothing re-armed");
+});
+
+test("a fork that asks for a tool fails the ping and is killed; no tool call reaches Pi", async () => {
+	const k = kaSetup();
+	await k.real([], "hola");
+	await firePing(k.timers);
+	k.procs[1].emit(initLine(UUID_Y));
+	k.procs[1].toolUse("p1", "t9", "read", { path: "a" });
+	await tick();
+	assert.deepEqual(k.pings.map((p) => [p.status, p.reason]), [["failed", "tool"]]);
+	assert.equal(k.procs[1].killed, true);
+	assert.equal(k.hosts[1].closed, true);
+	assert.deepEqual(k.hosts[1].resolved, []);
+	assert.deepEqual(k.removed, [[UUID_Y]]);
+	assert.equal(pingTimers(k.timers).length, 1, "the next ping is still scheduled");
+});
+
+test("a ping that gets no result in 60 s, dies, or answers with an error fails and is cleaned up", async () => {
+	const t = kaSetup();
+	await t.real([], "hola");
+	await firePing(t.timers);
+	assert.deepEqual(t.timers.live().filter((x) => x.ms === 60_000).length, 1);
+	t.timers.fireMs(60_000);
+	await tick();
+	assert.deepEqual(t.pings.map((p) => [p.status, p.reason]), [["failed", "timeout"]]);
+	assert.equal(t.procs[1].killed, true);
+	assert.equal(t.hosts[1].closed, true);
+
+	const x = kaSetup();
+	await x.real([], "hola");
+	await firePing(x.timers);
+	x.procs[1].exit(1, "crash sk-ant-oat01-space-a");
+	await tick();
+	assert.deepEqual(x.pings.map((p) => [p.status, p.reason]), [["failed", "exit"]]);
+	assert.equal(x.hosts[1].closed, true);
+	assert.equal(x.procs[0].killed, false);
+
+	const e = kaSetup();
+	await e.real([], "hola");
+	await firePing(e.timers);
+	e.procs[1].emit({ type: "result", subtype: "success", is_error: true, result: "boom" });
+	await tick();
+	assert.deepEqual(e.pings.map((p) => [p.status, p.reason]), [["failed", "error"]]);
+	assert.equal(e.procs[1].killed, true);
+});
+
+test("a fork whose host or spawn fails reports a failed ping and leaves the session alone", async () => {
+	const timers = new ManualTimers();
+	const pings: any[] = [];
+	let calls = 0;
+	const procs: FakeProc[] = [];
+	const session = createSession({
+		spawn: (o) => { calls++; if (calls > 1) throw new Error("no claude"); const p = new FakeProc(o); procs.push(p); return p; },
+		createHost: (t) => new FakeHost(t) as any,
+		api: "anthropic-messages", provider: "anthropic", now: () => T0, setTimer: timers.set, keepalive: KA_ON, onKeepalive: (r) => pings.push(r),
+	});
+	await turn(session, [u("hola")], () => cachedText(procs[0], "m1", USAGE_A));
+	await firePing(timers);
+	assert.deepEqual(pings.map((p) => [p.status, p.reason]), [["failed", "start"]]);
+	assert.equal(procs[0].killed, false);
+	assert.equal(pingTimers(timers).length, 1);
+});
+
+test("a ping's rate-limit events are not forwarded to Pi, and a rejection the fork reports pauses the later pings", async () => {
+	const forwarded: any[] = [];
+	const k = kaSetup();
+	await turn(k.session, [u("hola")], () => cachedText(k.procs[0], "m1", USAGE_A), { onRateLimit: (i: any) => forwarded.push(i) } as any);
+	k.procs[0].emit({ type: "result", subtype: "success", is_error: false });
+	await firePing(k.timers);
+	k.procs[1].emit(initLine(UUID_Y));
+	k.procs[1].emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: T0 / 1000 + 7200 } });
+	k.procs[1].emit({ type: "result", subtype: "success", is_error: true, result: "limit" });
+	await tick();
+	assert.deepEqual(forwarded, []);
+	assert.deepEqual(k.pings.map((p) => [p.status, p.reason]), [["failed", "error"]]);
+	await firePing(k.timers);
+	assert.equal(k.procs.length, 2, "no second fork while the quota is rejected");
+	assert.deepEqual(k.pings.map((p) => [p.status, p.reason]), [["failed", "error"], ["skipped", "quota"]]);
 });

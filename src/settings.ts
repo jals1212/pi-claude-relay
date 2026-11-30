@@ -76,6 +76,27 @@ function toStatusLabel(raw: Record<string, unknown>): StatusLabel {
 	return isStatusLabel(s.label) ? s.label : "claude";
 }
 
+/** Cache keepalive: pings that keep claude's prompt cache warm while a Pi session is idle. Off by default. */
+export interface KeepaliveSettings {
+	enabled: boolean;
+	/** Minutes of idle time between two pings (Anthropic's cache lives 1 h, so the default stays under it). */
+	intervalMinutes: number;
+	/** Minutes of idle time after which the pings stop until the next real turn. */
+	maxIdleMinutes: number;
+}
+export const DEFAULT_KEEPALIVE: KeepaliveSettings = { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 };
+
+/** Each field alone: a missing, unreadable or invalid value (a non-boolean `enabled`, minutes that are not a finite number of at least 1) means that field's default. */
+function toKeepalive(raw: Record<string, unknown>): KeepaliveSettings {
+	const k = isObj(raw.keepalive) ? raw.keepalive : {};
+	const minutes = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 1 ? v : fallback);
+	return {
+		enabled: typeof k.enabled === "boolean" ? k.enabled : DEFAULT_KEEPALIVE.enabled,
+		intervalMinutes: minutes(k.intervalMinutes, DEFAULT_KEEPALIVE.intervalMinutes),
+		maxIdleMinutes: minutes(k.maxIdleMinutes, DEFAULT_KEEPALIVE.maxIdleMinutes),
+	};
+}
+
 export interface Settings {
 	/** Current values (a copy). */
 	notify(): NotifySettings;
@@ -85,6 +106,10 @@ export interface Settings {
 	timing(): boolean;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setTiming(on: boolean): boolean;
+	/** The cache keepalive settings (a copy; default off). Read when a session goes idle and whenever a ping is due. */
+	keepalive(): KeepaliveSettings;
+	/** Switches the keepalive; only `enabled` is written, the block's other fields are kept. Updates the in-memory value and persists; returns false when the file could not be written. */
+	setKeepalive(on: boolean): boolean;
 	/** Whether the Claude usage figures (`Claude 5h 48% · 7d 73%`) are shown in the footer status (default on). Read on every response. */
 	usageStatus(): boolean;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
@@ -120,6 +145,7 @@ export function createSettings(file: string): Settings {
 	const loaded = readRaw(file);
 	const notify = toNotify(loaded);
 	let timing = toTiming(loaded);
+	let keepalive = toKeepalive(loaded);
 	let usageStatus = toUsageStatus(loaded);
 	let resetWhen = toResetWhen(loaded);
 	let resetFormat = toResetFormat(loaded);
@@ -156,6 +182,14 @@ export function createSettings(file: string): Settings {
 		setTiming(on) {
 			timing = on;
 			return persist((raw) => ({ ...raw, timing: on }), (merged) => { timing = toTiming(merged); });
+		},
+		keepalive: () => ({ ...keepalive }),
+		setKeepalive(on) {
+			keepalive = { ...keepalive, enabled: on };
+			return persist(
+				(raw) => ({ ...raw, keepalive: { ...(isObj(raw.keepalive) ? raw.keepalive : {}), enabled: on } }),
+				(merged) => { keepalive = toKeepalive(merged); },
+			);
 		},
 		usageStatus: () => usageStatus,
 		setUsageStatus(on) {
@@ -195,8 +229,9 @@ export function createSettings(file: string): Settings {
 export const notifyStateLine = (n: NotifySettings) => `Claude relay notifications: warning ${n.warning ? "on" : "off"}, limit ${n.limit ? "on" : "off"}`;
 export const usageStatusStateLine = (on: boolean) => `Claude relay usage in status bar: ${on ? "on" : "off"}`;
 export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
+export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap]";
+export const COMMAND_USAGE = "Usage: /claude-relay notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
@@ -211,6 +246,14 @@ export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi |
 		if ((kind !== "on" && kind !== "off") || value !== undefined) return say(COMMAND_USAGE, "warning");
 		const saved = settings.setTiming(kind === "on");
 		say(timingStateText(settings.timing(), timing?.file), "info");
+		if (!saved) say("Could not save the setting; it applies until Pi restarts.", "warning");
+		return;
+	}
+	if (cmd === "keepalive") {
+		if (kind === undefined) return say(keepaliveStateLine(settings.keepalive()), "info");
+		if ((kind !== "on" && kind !== "off") || value !== undefined) return say(COMMAND_USAGE, "warning");
+		const saved = settings.setKeepalive(kind === "on");
+		say(keepaliveStateLine(settings.keepalive()), "info");
 		if (!saved) say("Could not save the setting; it applies until Pi restarts.", "warning");
 		return;
 	}
@@ -256,8 +299,8 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const parts = prefix.split(/\s+/);
 	const last = parts.pop() ?? "";
 	const head = parts.join(" ");
-	const options = parts.length === 0 ? ["notify", "stats", "timing", "status", "reset", "label"]
-		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status") ? ["on", "off"]
+	const options = parts.length === 0 ? ["notify", "stats", "timing", "status", "reset", "label", "keepalive"]
+		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
 		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "when" ? [...RESET_WHENS]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "format" ? [...RESET_FORMATS]

@@ -65,7 +65,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 - **Latency timing** (see [Latency timing](#latency-timing); its description shows the log file),
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
-Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay` with no arguments prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails the text behavior is used.
+Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay` with no arguments prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails the text behavior is used.
 
 ### Settings file
 
@@ -75,7 +75,8 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 {
   "notify": { "warning": true, "limit": true },
   "status": { "usage": true, "resetWhen": "always", "resetFormat": "full", "label": "claude" },
-  "timing": false
+  "timing": false,
+  "keepalive": { "enabled": false, "intervalMinutes": 55, "maxIdleMinutes": 180 }
 }
 ```
 
@@ -88,6 +89,9 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `status.resetFormat` | `"full"` | `/claude-relay reset format full\|compact` | How the footer shows each usage window's reset time |
 | `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✳️`, `✴️` or `*️⃣` |
 | `timing` | `false` | `/claude-relay timing on\|off` | Latency timing log (`claude-relay-timing.jsonl`) |
+| `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
+| `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number of at least 1; anything else means the default) |
+| `keepalive.maxIdleMinutes` | `180` | file only | Idle minutes after which the pings stop until your next message (a number of at least 1; anything else means the default) |
 
 The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts.
 
@@ -143,6 +147,26 @@ Two settings shape each window's reset time: **Reset time in status bar** choose
 
 It applies to every state of the usage line (`⎍ limit reached · resets in …` too), at once, and is saved as `{ "status": { "label": "relay" } }`; a missing or unknown value means `claude`. The login line and the pop-ups keep saying Claude.
 
+### Cache keepalive
+
+Anthropic keeps a prompt cache entry for one hour. If you leave a Pi session idle for longer, your next message pays for rewriting the whole cached prefix (system prompt, tools, history) instead of reading it. With the keepalive on, the relay sends a tiny request before the hour is up so the next message still finds a warm cache. It is **off by default**:
+
+```
+/claude-relay keepalive          # state
+/claude-relay keepalive on       # start pinging idle sessions
+/claude-relay keepalive off      # stop
+```
+
+```json
+{ "keepalive": { "enabled": true, "intervalMinutes": 55, "maxIdleMinutes": 180 } }
+```
+
+- **When it runs.** Only while a registered Pi session is idle: its last turn ended normally (not a tool call, an error or an abort), its `claude` process is alive, and no request is running. The first ping comes `intervalMinutes` (default 55) after the turn ended and then repeats at that interval until the session has been idle for `maxIdleMinutes` (default 180, 3 h). A new message starts a new idle period. Compaction and summary requests, side requests served by the alternate process, and sessions that were closed never ping; closing a session or exiting Pi stops them. The settings are read when the session goes idle and whenever a ping is due, so `/claude-relay keepalive off` takes effect without a restart.
+- **What a ping is.** A separate, throwaway `claude` process started with the session's exact launch arguments (model, effort, system prompt, tools) plus `--resume <session id> --fork-session`, so it reads the same cached prefix, and one user line, `Reply with exactly: ok`. It stops at that answer and is killed; it never uses a tool (a ping whose fork asks for one is cut off), and its transcript is removed. Your conversation is untouched: the session's history, session id and process are not changed, your next message is a plain message on the same process, and pings are not counted as turns.
+- **What it costs.** Each ping is a real request: it reads the cached prefix (the cheap cache-read rate), writes a few new tokens, and counts against your subscription's usage limits or your API bill, without you asking for it. It pays off when the cache would otherwise expire between messages; it is wasted if you never come back. That is why it is off by default and capped at 3 h idle. `/claude-relay stats` shows the pings and the cache they read and wrote so you can judge it.
+- **Quota.** While the last rate-limit information of the session says the limit is reached and its reset time has not passed, pings are skipped (a ping cannot help there) and tried again at the next interval.
+- **Failures** (the fork does not start, exits, errors, or has no answer within 60 s) are counted as failed pings and never shown to you; the next interval tries again.
+
 ### Stats
 
 `/claude-relay stats` shows how well the relay keeps Anthropic's prompt cache warm in this Pi process (counters start at zero when Pi starts) and, while [latency timing](#latency-timing) is on, where the time of a request goes:
@@ -161,6 +185,7 @@ output rate: 74 tok/s median, 52 slowest 10% (n=12)
 
 With timing off the last block is one line, `latency timing: off (/claude-relay timing on records it)`; with timing on and no timed request yet, `latency timing: on, no timed requests yet`.
 
+- **cache keepalive pings** (a fourth line, shown only once a ping happened or was skipped, e.g. `cache keepalive pings: 3 sent · 1 skipped · 0 failed · read 160500 · written 360 tokens`) counts the [pings](#cache-keepalive) apart from your turns: pings that completed, pings skipped because the quota was reached, pings that failed, and the cache tokens they read and wrote (a failed ping can still have read cache). They never enter the turn, cache hit or restart figures.
 - **cache hit** = cache-read tokens ÷ (input + cache-read + cache-write tokens), over the turns of your Pi sessions.
 - **process starts** are first `claude` processes of a Pi session; **restarts** replaced a process that held a warm cache, with the reason: `model`, `system-prompt`, `tools`, `effort`, `credential`, `history` (compaction, branch switch, edited history), `missing-tool-call`, `other`, or a process lost outside the planner: `abort`, `error`, `exit`.
 - **resumed** (shown only when above zero) counts the restarts that continued `claude`'s own session with `--resume` instead of replaying a flattened transcript (see [How it works](#how-it-works)); it is a subset of the restarts.
@@ -207,6 +232,7 @@ There is no measurable cost: when it is off, a request pays one boolean check an
 - **Several new messages, one line.** Pi turns each extension notice into a user message of its own, and background work often adds two at once (a result and its wake-up notice). When only user messages follow a finished turn or the tool results, the relay sends them to the live `claude` process together as one user line, so the session and its prompt cache continue instead of restarting.
 - **Restarts keep the cache.** The first `claude` process of a Pi session is started with `--session-id <uuid>` and session persistence on, and the relay tracks the session id `claude` reports. When a process has to be replaced (credential refresh, effort, tool-set or model change, a crash, an unconfirmed interrupt) and Pi's history has not diverged from what `claude` already has, the new process is started with `--resume <session id>` and receives only the new message: Anthropic's prompt cache and the structured history survive. A resumed session whose turn fails is not resumed again: the next attempt replays the transcript. The relay falls back to replaying a flattened transcript in a fresh session only when the history diverged (compaction, branch switch, edited history), a tool call was pending, no session id is known, the system prompt changed (`claude` keeps the system prompt a session started with, so a changed one cannot be applied on resume), or the resumed process fails to start (one fallback, in the same request). One-off requests (compaction and summaries) never persist or resume a session.
 - **Side requests stay off the conversation.** An extension may call the model under the session's own id with another system prompt and a history unrelated to the conversation (a summarizer, a classifier). When a request changes the config and its history diverges from what the live `claude` process has, the relay serves it with an alternate throwaway process and leaves the conversation's process, and its warm prompt cache, untouched. The alternate (one per session) stays alive while later requests continue it, so an extension's agent loop, or the conversation itself after a config change and a branch switch at once, stays warm there; a request that continues neither replaces it. A config change that continues the conversation, and a diverged history with an unchanged config (compaction, branch switch), still go through the conversation's process as above.
+- **Idle sessions can stay warm.** With `/claude-relay keepalive on`, a session left idle sends a tiny request through a throwaway fork of its `claude` session every ~55 minutes (at most for 3 h), so Anthropic's one-hour prompt cache does not expire between your messages. See [Cache keepalive](#cache-keepalive) for what it costs; it is off by default.
 - **Pi's transcript is the source of truth.** The relay never reads Claude Code session files; they only let a replaced process pick up where the previous one stopped.
 - **Footer status.** From session start the footer shows the relay and the space's login (`✓ Claude relay · subscription`, `✓ Claude relay · API key`, or `✗ Claude relay · no Anthropic login in this space (/login)`). Footer colors follow Pi's theme: the `✓` lines stay uncolored, the `✗` line is `error`; when no theme is available the footer is plain text. Hosts that draw extension statuses in their own panel (Gentle Shell's INTEGRATIONS panel, for example) may show these lines without the colors.
 - **Rate limits.** Claude's `rate_limit_event` is exposed to Pi as `anthropic-ratelimit-unified-*` response headers, shown in the footer unless switched off with `/claude-relay status off` (`Claude 5h 16% (resets in 52m) · 7d 15% (resets in 8h 12m)`, the reset times shaped by `/claude-relay reset when|format`, each window colored by its utilization like Pi's own context-usage footer: `error` above 90 %, `warning` above 70 %, otherwise `success`; `Claude limit reached · …` is `error`, and the reset part of a warning is `warning`), and limit errors are worded so Pi's retry logic recognizes them: a transient rate limit (`429 rate limit: …`) is retried with Pi's backoff, while an exhausted usage window (`429 quota exceeded: You've hit your 5-hour limit · …`, or any error after a `rejected` rate-limit event for the same request) fails at once instead of being retried until the window resets.
