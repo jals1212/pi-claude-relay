@@ -1,7 +1,7 @@
 // Pi-facing provider: keeps one relay session per Pi session id and adapts streamSimple to it.
 // pi-ai functions are injected so this module has no runtime dependency on Pi.
 import { createHash } from "node:crypto";
-import type { RelaySession, TurnInfo } from "./session.ts";
+import type { RelaySession, StreamRequest, TurnInfo } from "./session.ts";
 import { createStats } from "./stats.ts";
 import type { RelayEvent } from "./turn.ts";
 import type { PiMessage } from "./sync.ts";
@@ -60,21 +60,27 @@ const ZERO_USAGE = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, to
 
 export function createRelayProvider(deps: ProviderDeps) {
 	const stats = createStats();
-	type Entry = { session: RelaySession; queue: Promise<void>; pending: number; request?: { systemPromptHash: string; toolsHash: string; messages: number } };
+	type RequestInfo = { systemPromptHash: string; toolsHash: string; messages: number };
+	/** `alternate`: the one throwaway session that serves requests not continuing `session` (see `wouldContinue`); kept while later requests continue it. */
+	type Entry = { session: RelaySession; queue: Promise<void>; pending: number; request?: RequestInfo; alternate?: RelaySession; alternateRequest?: RequestInfo };
 	const sessions = new Map<string, Entry>();
 	/** Pi session ids whose relay session lives until `closeSession`; any other key is closed after its request. */
 	const persistent = new Set<string>();
+
+	function turnRecorder(key: string, throwaway: () => boolean, request: () => RequestInfo | undefined) {
+		return (info: TurnInfo) => {
+			const t = throwaway();
+			stats.record(key, info, { throwaway: t });
+			const r = request() ?? { systemPromptHash: "", toolsHash: "", messages: 0 };
+			try { deps.onTurn?.({ sessionKey: key, info, throwaway: t, ...r }); } catch { /* the debug log never breaks a turn */ }
+		};
+	}
 
 	function entry(key: string) {
 		let e = sessions.get(key);
 		if (!e) {
 			const created: Entry = { session: undefined as unknown as RelaySession, queue: Promise.resolve(), pending: 0 };
-			const onTurn = (info: TurnInfo) => {
-				const throwaway = !persistent.has(key);
-				stats.record(key, info, { throwaway });
-				const r = created.request ?? { systemPromptHash: "", toolsHash: "", messages: 0 };
-				try { deps.onTurn?.({ sessionKey: key, info, throwaway, ...r }); } catch { /* the debug log never breaks a turn */ }
-			};
+			const onTurn = turnRecorder(key, () => !persistent.has(key), () => created.request);
 			created.session = deps.newSession(key, onTurn);
 			e = created;
 			sessions.set(key, e);
@@ -121,8 +127,23 @@ export function createRelayProvider(deps: ProviderDeps) {
 		};
 		const run = async () => {
 			try {
-				e.request = { systemPromptHash: sha8(systemPrompt), toolsHash: sha8(JSON.stringify(tools.map((t) => [t.name, t.description, t.parameters]))), messages: messages.length };
-				await e.session.stream({ model: model.id, systemPrompt, tools, effort: effortFor(options.reasoning, !!model.reasoning), cwd: deps.cwd(), apiKey: options.apiKey, messages, signal: options.signal, throwaway: !persistent.has(key), onRateLimit, cost: (usage) => { deps.piAi.calculateCost?.(model, usage); } }, emit);
+				const request: RequestInfo = { systemPromptHash: sha8(systemPrompt), toolsHash: sha8(JSON.stringify(tools.map((t) => [t.name, t.description, t.parameters]))), messages: messages.length };
+				const req: StreamRequest = { model: model.id, systemPrompt, tools, effort: effortFor(options.reasoning, !!model.reasoning), cwd: deps.cwd(), apiKey: options.apiKey, messages, signal: options.signal, throwaway: !persistent.has(key), onRateLimit, cost: (usage) => { deps.piAi.calculateCost?.(model, usage); } };
+				if (persistent.has(key) && e.session.wouldContinue && !e.session.wouldContinue(req)) {
+					// Not this conversation's process (an extension's own model call, or the conversation itself after a config change and a
+					// branch switch at once): keep that process and its prompt cache out of it. The alternate stays warm while later
+					// requests continue it, so a conversation that left the registered snapshot behind converges there instead of going cold.
+					if (!e.alternate || (e.alternate.wouldContinue && !e.alternate.wouldContinue(req))) {
+						const old = e.alternate;
+						e.alternate = deps.newSession(key, turnRecorder(key, () => true, () => e.alternateRequest));
+						if (old) await Promise.allSettled([old.close()]);
+					}
+					e.alternateRequest = request;
+					await e.alternate.stream({ ...req, throwaway: true }, emit);
+					return;
+				}
+				e.request = request;
+				await e.session.stream(req, emit);
 			} catch (err) {
 				emit({ type: "error", reason: "error", error: { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "error", errorMessage: (err as Error).message, timestamp: Date.now() } });
 			} finally {
@@ -139,18 +160,20 @@ export function createRelayProvider(deps: ProviderDeps) {
 		return out;
 	}
 
+	const sessionsOf = (e: Entry) => (e.alternate ? [e.session, e.alternate] : [e.session]);
+
 	async function closeAll() {
-		const all = [...sessions.values()];
+		const all = [...sessions.values()].flatMap(sessionsOf);
 		sessions.clear();
 		persistent.clear();
-		await Promise.allSettled(all.map((e) => e.session.close()));
+		await Promise.allSettled(all.map((s) => s.close()));
 	}
 
 	/** Synchronous close of every session, for the process exit hook (an async close never finishes there). */
 	function closeAllNow() {
-		const all = [...sessions.values()];
+		const all = [...sessions.values()].flatMap(sessionsOf);
 		sessions.clear();
-		for (const e of all) { try { e.session.closeNow(); } catch { /* keep closing the others */ } }
+		for (const s of all) { try { s.closeNow(); } catch { /* keep closing the others */ } }
 	}
 
 	async function closeSession(key: string) {
@@ -158,7 +181,7 @@ export function createRelayProvider(deps: ProviderDeps) {
 		const e = sessions.get(key);
 		if (!e) return;
 		sessions.delete(key);
-		await e.session.close();
+		await Promise.allSettled(sessionsOf(e).map((s) => s.close()));
 	}
 
 	return { streamSimple, stats, keepSession, closeAll, closeAllNow, closeSession, sessionCount: () => sessions.size };

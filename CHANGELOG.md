@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- An extension's own model call made under the session's id (a summarizer or a classifier, with its own system prompt and a history unrelated to the conversation) no longer replaces the session's `claude` process. Before, it restarted the process once for itself and once more when the conversation came back, rewriting the whole prompt cache twice. Such a request is now served by one alternate throwaway `claude` process per session, counted under **one-off requests**, while the conversation's process and its cache stay untouched. The alternate stays warm while later requests continue it and is replaced when one does not. A changed config that continues the conversation (tools added, model or effort switched) still restarts as before.
+
 ## 0.4.2
 
 ### Fixed

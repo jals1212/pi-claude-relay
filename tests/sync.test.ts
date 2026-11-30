@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planTurn, restartCategory, restartChanges, fingerprint, createLineReader, renderTranscript, type Snapshot, type PiMessage } from "../src/sync.ts";
+import { planTurn, continuesSnapshot, restartCategory, restartChanges, fingerprint, createLineReader, renderTranscript, type Snapshot, type PiMessage } from "../src/sync.ts";
 
 const cfg = { model: "sonnet", systemPrompt: "sys", toolsKey: "read|bash", effort: "medium" };
 const u = (text: string): PiMessage => ({ role: "user", content: text, timestamp: 1 });
@@ -333,4 +333,22 @@ test("restartChanges names every changed config field as a category; the categor
 	assert.deepEqual(restartChanges("config changed: model, effort"), ["model", "effort"]);
 	assert.deepEqual(restartChanges("config changed: tools"), ["tools"]);
 	for (const r of ["history diverged", "tool results do not match pending tool calls", "process lost", "whatever"]) assert.equal(restartChanges(r), undefined, r);
+});
+
+test("continuesSnapshot: a request with another config and unrelated history is not a continuation (a side request)", () => {
+	const prev = snap([u("hola"), a("m1")]);
+	const other = { ...cfg, systemPrompt: "summarize", toolsKey: "", effort: "low" };
+	assert.equal(continuesSnapshot(prev, { config: other, messages: [u("summarize this page")] }), false);
+});
+
+test("continuesSnapshot: a changed config that extends the history is a continuation (it restarts as before)", () => {
+	const prev = snap([u("hola"), a("m1")]);
+	const more = { ...cfg, toolsKey: "read|bash|web_search" };
+	assert.equal(continuesSnapshot(prev, { config: more, messages: [u("hola"), a("m1"), u("search")] }), true);
+});
+
+test("continuesSnapshot: an unchanged config with a diverged history (compaction) is a continuation; no snapshot is one too", () => {
+	const prev = snap([u("hola"), a("m1")]);
+	assert.equal(continuesSnapshot(prev, { config: cfg, messages: [u("summary"), u("next")] }), true);
+	assert.equal(continuesSnapshot(undefined, { config: { ...cfg, model: "haiku" }, messages: [u("x")] }), true);
 });

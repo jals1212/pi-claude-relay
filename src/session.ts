@@ -2,7 +2,7 @@
 // stream() turns one Pi request into exactly one Anthropic message from claude.
 import { createHash, randomUUID } from "node:crypto";
 import { createTurnMapper, claudeToolName, type RelayEvent, type TurnMapper, type Usage } from "./turn.ts";
-import { planTurn, restartPlan, restartCategory, restartChanges, fingerprint, renderTranscript, type Plan, type PiMessage, type Snapshot, type SessionConfig, type PiContent } from "./sync.ts";
+import { planTurn, continuesSnapshot, restartPlan, restartCategory, restartChanges, fingerprint, renderTranscript, type Plan, type PiMessage, type Snapshot, type SessionConfig, type PiContent } from "./sync.ts";
 import type { McpHost, PiTool } from "./mcp-host.ts";
 import { retryableRateLimitMessage } from "./rate-limit.ts";
 
@@ -122,6 +122,8 @@ export interface SessionDeps {
 
 export interface RelaySession {
 	stream(req: StreamRequest, emit: (e: RelayEvent) => void): Promise<void>;
+	/** Whether `req` continues this session's conversation (see `continuesSnapshot`); a request that does not is served elsewhere, so it never replaces this process. */
+	wouldContinue?(req: StreamRequest): boolean;
 	close(): Promise<void>;
 	/** Synchronous close for process exit: ends the active turn, kills claude and removes the transcripts before returning. */
 	closeNow(): void;
@@ -534,7 +536,7 @@ export function createSession(deps: SessionDeps): RelaySession {
 			if (closeCount !== closedAt) { mapper.fail("Claude relay session closed", "aborted"); return; }
 		}
 
-		const config: SessionConfig = { model: req.model, systemPrompt: req.systemPrompt, toolsKey: JSON.stringify(req.tools.map((t) => [t.name, t.description, t.parameters])), effort: req.effort, credentialKey: createHash("sha256").update(credential.value).digest("hex") };
+		const config = configOf(req, credential);
 		let plan: Plan = planTurn(snapshot, { config, messages: req.messages });
 		let missingToolCall = false;
 		if (!proc) {
@@ -688,5 +690,15 @@ export function createSession(deps: SessionDeps): RelaySession {
 		discardSession();
 	}
 
-	return { stream, close, closeNow };
+	function wouldContinue(req: StreamRequest): boolean {
+		let credential: ClaudeCredential;
+		try { credential = claudeCredential(req.apiKey); } catch { return true; } // stream() reports the credential error
+		return continuesSnapshot(snapshot, { config: configOf(req, credential), messages: req.messages });
+	}
+
+	return { stream, wouldContinue, close, closeNow };
+}
+
+function configOf(req: StreamRequest, credential: ClaudeCredential): SessionConfig {
+	return { model: req.model, systemPrompt: req.systemPrompt, toolsKey: JSON.stringify(req.tools.map((t) => [t.name, t.description, t.parameters])), effort: req.effort, credentialKey: createHash("sha256").update(credential.value).digest("hex") };
 }

@@ -294,3 +294,39 @@ test("closeAllNow closes every session synchronously and empties the pool", asyn
 	assert.deepEqual(closedNow.sort(), ["A", "B"]);
 	assert.equal(provider.sessionCount(), 0);
 });
+
+test("a side request that does not continue a registered session is served by an alternate throwaway session that stays warm while it is continued; the registered one stays", async () => {
+	const created: number[] = [];
+	const requests: [number, StreamRequest][] = [];
+	const closed: number[] = [];
+	const turns: any[] = [];
+	const say = (content: string) => ({ messages: [{ role: "user", content, timestamp: 1 }] }) as any;
+	const provider = createRelayProvider({
+		piAi: fakePiAi() as any, cwd: () => "/w",
+		onTurn: (r) => turns.push(r),
+		newSession: (_key, onTurn) => {
+			const id = created.length;
+			created.push(id);
+			let lineage: string | undefined; // the first message this fake session saw: a later request continues it when it starts the same way
+			return {
+				wouldContinue: (req: StreamRequest) => lineage === undefined || (req.messages[0] as any).content === lineage,
+				async stream(req: StreamRequest, emit: any) { lineage ??= (req.messages[0] as any).content; requests.push([id, req]); onTurn({ plan: "send", stopReason: "stop", usage: {} } as any); emit({ type: "done", reason: "stop", message: {} as any }); },
+				async close() { closed.push(id); },
+				closeNow() {},
+			} as RelaySession;
+		},
+	} as any);
+	provider.keepSession("main");
+	for (const content of ["hola", "side", "side", "hola", "other"]) {
+		provider.streamSimple(model, say(content), { sessionId: "main" } as any);
+		await flush(); await flush();
+	}
+	assert.deepEqual(created, [0, 1, 2]);
+	assert.deepEqual(requests.map(([id, r]) => [id, !!r.throwaway]), [[0, false], [1, true], [1, true], [0, false], [2, true]]);
+	assert.deepEqual(closed, [1]);
+	assert.equal(provider.sessionCount(), 1);
+	assert.deepEqual(turns.map((t) => t.throwaway), [false, true, true, false, true]);
+	assert.equal(provider.stats.summary().throwawayTurns, 3);
+	await provider.closeSession("main");
+	assert.deepEqual(closed, [1, 0, 2]);
+});

@@ -129,6 +129,18 @@ function continuation(prev: Snapshot, messages: PiMessage[]): Plan | string {
 	return then ? { kind: "resolve", results, then } : "unexpected messages after tool results";
 }
 
+/**
+ * Whether a request belongs to the conversation of the live claude session. Only a request that changes the config AND whose
+ * history diverges from the snapshot is foreign: an extension's own model call (a summarizer, a classifier) made under the same
+ * Pi session id. Serving it through the live process would replace that process, and its warm prompt cache, twice: once for the
+ * side request and once more when the conversation comes back. A config change that extends the history (tools added, model or
+ * effort switched) and a diverged history with the same config (compaction, a branch switch) still belong to the conversation.
+ */
+export function continuesSnapshot(prev: Snapshot | undefined, next: { config: SessionConfig; messages: PiMessage[] }): boolean {
+	if (!prev || !configChange(prev.config, next.config)) return true;
+	return continuation(prev, next.messages) !== "history diverged";
+}
+
 export function planTurn(prev: Snapshot | undefined, next: { config: SessionConfig; messages: PiMessage[] }): Plan {
 	const { messages } = next;
 	if (!prev) return restartPlan(messages, "new session");

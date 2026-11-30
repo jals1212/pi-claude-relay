@@ -1704,3 +1704,17 @@ test("onTurn: a failed turn reports its error message and event trail; skipped c
 	assert.equal("error" in infos[1], false);
 	assert.equal("skippedCalls" in infos[1], false);
 });
+
+test("wouldContinue: after a settled turn, a request with another system prompt and unrelated history is not a continuation; a config change that extends the history is", async () => {
+	const { session, procs } = setup();
+	assert.equal(session.wouldContinue!({ ...base, messages: [u("hola")] }), true);
+	const e1 = await turn(session, [u("hola")], () => procs[0].text("m1", "a"));
+	procs[0].emit({ type: "result", subtype: "success", is_error: false });
+	const assistant = (e1.at(-1) as any).message;
+	assert.equal(session.wouldContinue!({ ...base, systemPrompt: "Summarize", tools: [], effort: "low", messages: [u("summarize this page")] }), false);
+	assert.equal(session.wouldContinue!({ ...base, tools: [...tools, { name: "web_search", description: "W", parameters: { type: "object" } }], messages: [u("hola"), assistant, u("search")] }), true);
+	assert.equal(session.wouldContinue!({ ...base, messages: [u("compacted summary")] }), true);
+	assert.equal(session.wouldContinue!({ ...base, systemPrompt: "Other", apiKey: undefined, messages: [u("x")] }), true);
+	assert.equal(procs.length, 1);
+	assert.equal(procs[0].killed, false);
+});
