@@ -86,17 +86,20 @@ export interface KeepaliveSettings {
 }
 export const DEFAULT_KEEPALIVE: KeepaliveSettings = { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 };
 
-/** Longest interval or idle cap: a timer of more than 2^31-1 ms (~35,791 min) would fire at once in Node, so the minutes stop at 24 h. */
+/** Longest idle cap: a timer of more than 2^31-1 ms (~35,791 min) would fire at once in Node, so the minutes stop at 24 h. */
 export const MAX_KEEPALIVE_MINUTES = 1440;
 
-/** Each field alone: a missing, unreadable or invalid value (a non-boolean `enabled`, minutes that are not a finite number from 1 to 1440) means that field's default. */
+/** Longest interval between pings: claude's prompt cache lives one hour, and a ping after it expired only rewrites the whole prefix (the keepalive skips it). */
+export const MAX_KEEPALIVE_INTERVAL_MINUTES = 59;
+
+/** Each field alone: a missing, unreadable or invalid value (a non-boolean `enabled`, an interval that is not a finite number from 1 to 59, an idle cap that is not one from 1 to 1440) means that field's default. */
 function toKeepalive(raw: Record<string, unknown>): KeepaliveSettings {
 	const k = isObj(raw.keepalive) ? raw.keepalive : {};
-	const minutes = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= MAX_KEEPALIVE_MINUTES ? v : fallback);
+	const minutes = (v: unknown, max: number, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= max ? v : fallback);
 	return {
 		enabled: typeof k.enabled === "boolean" ? k.enabled : DEFAULT_KEEPALIVE.enabled,
-		intervalMinutes: minutes(k.intervalMinutes, DEFAULT_KEEPALIVE.intervalMinutes),
-		maxIdleMinutes: minutes(k.maxIdleMinutes, DEFAULT_KEEPALIVE.maxIdleMinutes),
+		intervalMinutes: minutes(k.intervalMinutes, MAX_KEEPALIVE_INTERVAL_MINUTES, DEFAULT_KEEPALIVE.intervalMinutes),
+		maxIdleMinutes: minutes(k.maxIdleMinutes, MAX_KEEPALIVE_MINUTES, DEFAULT_KEEPALIVE.maxIdleMinutes),
 	};
 }
 

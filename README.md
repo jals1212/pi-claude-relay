@@ -90,7 +90,7 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✳️`, `✴️` or `*️⃣` |
 | `timing` | `false` | `/claude-relay timing on\|off` | Latency timing log (`claude-relay-timing.jsonl`) |
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
-| `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 1440; anything else means the default) |
+| `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 59, since the cache lives one hour; anything else means the default) |
 | `keepalive.maxIdleMinutes` | `180` | file only | Idle minutes after which the pings stop until your next message (a number from 1 to 1440; anything else means the default) |
 
 The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts.

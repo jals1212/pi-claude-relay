@@ -765,3 +765,20 @@ test("sessions get the keepalive setting and a report sink that feeds /claude-re
 		assert.equal(text.split("\n")[3], "cache keepalive pings: 1 sent · 1 skipped · 0 failed · read 50000 · written 120 tokens");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("keepalive ping reports reach the same stats object /claude-relay stats shows", async () => {
+	const f = fakePi();
+	let sink: any;
+	const ai: any = { collapseSystemMessages: (c: any) => c, getCurrentSystemPrompt: () => "p", getCurrentTools: () => [], createAssistantMessageEventStream: () => ({ push() {}, end() {} }) };
+	const dir = mkdtempSync(join(tmpdir(), "relay-ka-"));
+	try {
+		const provider = registerRelay(f.pi, { piAi: ai, env: {}, settingsFile: join(dir, "s.json"), newSession: (_k: string, _t: any, ka: any) => { sink = ka.onKeepalive; return { async stream() {}, async close() {}, closeNow() {} } as any; } } as any)!;
+		provider.streamSimple(claudeModel, { messages: [{ role: "user", content: "x", timestamp: 1 }] } as any, { sessionId: "k", apiKey: "sk-ant-oat01-X" } as any);
+		await new Promise((r) => setTimeout(r, 50));
+		sink({ status: "ok", input: 3, output: 2, cacheRead: 90, cacheWrite: 4 });
+		assert.equal(provider.stats.summary().pings.sent, 1);
+		const notes: string[] = [];
+		await f.commands["claude-relay"].handler("stats", { ui: { notify: (m: string) => notes.push(m) } });
+		assert.match(notes.join("\n"), /cache keepalive pings: 1 sent · 0 skipped · 0 failed · read 90 · written 4 tokens/);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});

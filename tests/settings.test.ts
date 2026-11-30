@@ -353,10 +353,20 @@ test("keepalive fields are read individually; an invalid value falls back to tha
 	}
 }));
 
-test("keepalive minutes above 1440 (24 h) fall back to that field's default, so a timer never overflows Node's 2^31-1 ms limit; 1440 is kept", () => inTmp((dir) => {
+test("keepalive interval of 60 minutes or more falls back to 55: a ping after the one-hour cache expired would only rewrite it; 59 is kept", () => inTmp((dir) => {
 	const file = join(dir, "s.json");
-	writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: 1440, maxIdleMinutes: 1440 } }));
-	assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 1440, maxIdleMinutes: 1440 });
+	writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: 59, maxIdleMinutes: 180 } }));
+	assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 59, maxIdleMinutes: 180 });
+	for (const late of [60, 61, 120, 1440]) {
+		writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: late, maxIdleMinutes: 180 } }));
+		assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 55, maxIdleMinutes: 180 }, `interval ${late}`);
+	}
+}));
+
+test("keepalive idle cap above 1440 (24 h) falls back to its default, so a timer never overflows Node's 2^31-1 ms limit; 1440 is kept", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: 30, maxIdleMinutes: 1440 } }));
+	assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 30, maxIdleMinutes: 1440 });
 	for (const big of [1441, 35792, 1e9, 1e300]) {
 		writeFileSync(file, JSON.stringify({ keepalive: { enabled: true, intervalMinutes: big, maxIdleMinutes: 90 } }));
 		assert.deepEqual(createSettings(file).keepalive(), { enabled: true, intervalMinutes: 55, maxIdleMinutes: 90 }, `interval ${big}`);
