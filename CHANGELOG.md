@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.5.1
+
+### Fixed
+
+- `keepalive.intervalMinutes` accepts 1 to 59 (was 1 to 1440). An interval of an hour or more never pinged, because the one-hour prompt cache had already expired when the timer fired; such a value now falls back to the default of 55, like any other invalid value.
+
 ## 0.5.0
 
 ### Added
