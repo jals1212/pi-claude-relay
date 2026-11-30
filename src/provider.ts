@@ -2,7 +2,7 @@
 // pi-ai functions are injected so this module has no runtime dependency on Pi.
 import { createHash } from "node:crypto";
 import type { RelaySession, StreamRequest, TurnInfo } from "./session.ts";
-import { createStats } from "./stats.ts";
+import { createStats, type Stats } from "./stats.ts";
 import type { RelayEvent } from "./turn.ts";
 import type { PiMessage } from "./sync.ts";
 import { anthropicRateLimitHeaders } from "./rate-limit.ts";
@@ -34,6 +34,8 @@ export interface ProviderDeps {
 	/** `onTurn` must be handed to the session (`createSession({ onTurn })`) so the provider's stats see its turns. */
 	newSession: (key: string, onTurn: (info: TurnInfo) => void) => RelaySession;
 	cwd: () => string;
+	/** The stats the provider records turns into; defaults to a fresh one. Pass it to share it with something created before the provider (the keepalive ping sink). */
+	stats?: Stats;
 	/** Called after the stats were updated, once per settled turn (the debug log). Errors are ignored. */
 	onTurn?: (report: TurnReport) => void;
 }
@@ -59,7 +61,7 @@ export function isCacheWarmRequest(options: { maxTokens?: number } | undefined):
 const ZERO_USAGE = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 export function createRelayProvider(deps: ProviderDeps) {
-	const stats = createStats();
+	const stats = deps.stats ?? createStats();
 	type RequestInfo = { systemPromptHash: string; toolsHash: string; messages: number };
 	/** `alternate`: the one throwaway session that serves requests not continuing `session` (see `wouldContinue`); kept while later requests continue it. */
 	type Entry = { session: RelaySession; queue: Promise<void>; pending: number; request?: RequestInfo; alternate?: RelaySession; alternateRequest?: RequestInfo };

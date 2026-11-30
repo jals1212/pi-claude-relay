@@ -7,11 +7,18 @@ import type { McpHost, PiTool } from "./mcp-host.ts";
 import type { ClaudeCredential, ClaudeProc, SpawnOptions } from "./session.ts";
 import type { KeepaliveSettings } from "./settings.ts";
 
+/**
+ * Why a ping was skipped or failed.
+ * skipped: `quota` (the last rate-limit info says rejected).
+ * failed: `start` (host or process did not start), `write` (the ping line could not be sent), `timeout`, `exit` (the fork died),
+ * `error` (claude reported an error), `tool` (the fork started a Pi tool call), `empty` (a result without any message), `interrupted` (disarmed during the ping).
+ */
+export type PingReason = "quota" | "start" | "write" | "timeout" | "exit" | "error" | "tool" | "empty" | "interrupted";
+
 /** What one ping did. Tokens are what the fork reported (0 for a skipped ping). `reason` names why a ping was skipped or failed. */
 export interface PingReport {
 	status: "ok" | "skipped" | "failed";
-	/** skipped: `quota`. failed: `start` (host or process did not start), `write` (the ping line could not be sent), `timeout`, `exit`, `error`, `tool`, `empty`, `interrupted`. */
-	reason?: string;
+	reason?: PingReason;
 	input: number; output: number; cacheRead: number; cacheWrite: number;
 }
 
@@ -28,14 +35,16 @@ export interface KeepaliveDeps {
 	setTimer: (callback: () => void, ms: number) => () => void;
 	now: () => number;
 	removeTranscripts?: (sessionIds: string[]) => void;
-	report?: (report: PingReport) => void;
+	/** Called once per ping (ok, skipped or failed). */
+	onKeepalive?: (report: PingReport) => void;
 	api: string; provider: string; toolPrefix: string;
 	isSessionId: (id: unknown) => id is string;
 }
 
 export interface Keepalive {
-	/** The session went idle after a real turn that stopped: start the idle clock and schedule the first ping (when enabled). */
-	arm(target: () => KeepaliveTarget | undefined): void;
+	/** The session went idle after a real turn that stopped: start the idle clock and schedule the first ping (when enabled).
+	 * `getTarget` is asked each time a ping is due and returns the session's state then (undefined: no ping). */
+	arm(getTarget: () => KeepaliveTarget | undefined): void;
 	/** Cancels the idle timer and kills a ping in flight (`hard` at process exit). Never waits. */
 	disarm(hard?: boolean): void;
 	/** claude's `rate_limit_info`; a `rejected` status with a reset time still ahead pauses the pings. */
@@ -50,22 +59,24 @@ const MINUTE_MS = 60_000;
 /** Anthropic's prompt cache entry (claude writes the 1 h kind): a ping due after this long without a cache touch finds it cold. */
 export const CACHE_TTL_MS = 60 * MINUTE_MS;
 
-interface Fork { abort(hard: boolean): void }
+/** The ping in flight: the only thing the idle state needs from it is to be able to abort it. */
+interface ActivePing { abort(hard: boolean): void }
 
 export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 	let cancelTimer: (() => void) | undefined;
-	let target: (() => KeepaliveTarget | undefined) | undefined;
+	let getTarget: (() => KeepaliveTarget | undefined) | undefined;
 	let idleSince = 0;
 	/** When the cache was last touched: the real turn that went idle, or the last ping that completed. */
 	let warmSince = 0;
 	let quota: { status?: string; resetsAtMs?: number } | undefined;
-	let fork: Fork | undefined;
+	let activePing: ActivePing | undefined;
 	/** Bumped by `disarm`: a timer or ping callback of an older idle period does nothing. */
 	let epoch = 0;
 
 	const settings = () => { try { return deps.settings(); } catch { return undefined; } };
-	const report = (r: PingReport) => { try { deps.report?.(r); } catch { /* an observer must not break the session */ } };
-	const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const report = (r: PingReport) => { try { deps.onKeepalive?.(r); } catch { /* an observer must not break the session */ } };
+	/** The usage of a ping that did not run. */
+	const noUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 	function schedule() {
 		const s = settings();
@@ -77,46 +88,48 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 	function onDue() {
 		cancelTimer = undefined;
 		const s = settings();
-		const t = target?.();
-		if (!s?.enabled || !t) return;
+		const target = getTarget?.();
+		if (!s?.enabled || !target) return;
 		if (deps.now() - idleSince >= s.maxIdleMinutes * MINUTE_MS) return; // idle for too long: no more pings until the next real turn
 		if (deps.now() - warmSince >= CACHE_TTL_MS) return; // late timer (sleep): the cache is cold, a ping would only rewrite it; stop silently until the next real turn
 		if (quota?.status === "rejected" && (quota.resetsAtMs === undefined || quota.resetsAtMs > deps.now())) {
-			report({ status: "skipped", reason: "quota", ...none });
+			report({ status: "skipped", reason: "quota", ...noUsage });
 			schedule();
 			return;
 		}
-		void ping(t);
+		void ping(target);
 	}
 
-	async function ping(t: KeepaliveTarget) {
+	async function ping(target: KeepaliveTarget) {
 		const mine = epoch;
-		const { launch } = t;
+		const { launch } = target;
 		let finished = false;
 		let host: McpHost | undefined;
 		let proc: ClaudeProc | undefined;
 		let forkId: string | undefined;
 		let cancelTimeout = () => {};
+		// `finish` uses `mapper` and `handle`, and the mapper's `emit` calls `finish`. All three are declared before anything can call
+		// `finish` (the timeout, the process callbacks and `handle.abort` are installed below), so the order here is safe but must stay.
+		function finish(status: "ok" | "failed", reason?: PingReason, hard = false) {
+			if (finished) return;
+			finished = true;
+			cancelTimeout();
+			if (activePing === handle) activePing = undefined;
+			try { proc?.kill(hard); } catch { /* already gone */ }
+			if (host) { try { host.failAll("Cache keepalive ping finished"); } catch { /* ignore */ } void Promise.resolve(host.close()).catch(() => {}); }
+			if (forkId && forkId !== target.sessionId) { try { deps.removeTranscripts?.([forkId]); } catch { /* best effort */ } }
+			const u = mapper.message.usage;
+			if (status === "ok" && mine === epoch) warmSince = deps.now();
+			report({ status, ...(reason ? { reason } : {}), input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite });
+			if (mine === epoch) schedule();
+		}
 		const mapper = createTurnMapper({
 			api: deps.api, provider: deps.provider, model: launch.model, toolPrefix: deps.toolPrefix, toolNames: launch.tools.map((x) => x.name),
 			// The fork must never run a Pi tool: the first call it starts ends the ping.
 			emit: (e) => { if (e.type === "toolcall_start") finish("failed", "tool"); },
 		});
-		const finish = (status: "ok" | "failed", reason?: string, hard = false) => {
-			if (finished) return;
-			finished = true;
-			cancelTimeout();
-			if (fork === handle) fork = undefined;
-			try { proc?.kill(hard); } catch { /* already gone */ }
-			if (host) { try { host.failAll("Cache keepalive ping finished"); } catch { /* ignore */ } void Promise.resolve(host.close()).catch(() => {}); }
-			if (forkId && forkId !== t.sessionId) { try { deps.removeTranscripts?.([forkId]); } catch { /* best effort */ } }
-			const u = mapper.message.usage;
-			if (status === "ok" && mine === epoch) warmSince = deps.now();
-			report({ status, ...(reason ? { reason } : {}), input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite });
-			if (mine === epoch) schedule();
-		};
-		const handle: Fork = { abort: (hard) => finish("failed", "interrupted", hard) };
-		fork = handle;
+		const handle: ActivePing = { abort: (hard) => finish("failed", "interrupted", hard) };
+		activePing = handle;
 		cancelTimeout = deps.setTimer(() => finish("failed", "timeout"), PING_TIMEOUT_MS);
 
 		try { host = deps.createHost(launch.tools); } catch { finish("failed", "start"); return; }
@@ -124,7 +137,7 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 		// Finished while start() was pending: `finish` closed a host that was still starting, so close it again now that it is up.
 		if (finished) { void Promise.resolve(host.close()).catch(() => {}); return; }
 		try {
-			proc = deps.spawn({ credential: launch.credential, model: launch.model, systemPrompt: launch.systemPrompt, effort: launch.effort, mcpUrl: host.url, toolNames: launch.tools.map((x) => x.name), cwd: launch.cwd, resume: t.sessionId, fork: true });
+			proc = deps.spawn({ credential: launch.credential, model: launch.model, systemPrompt: launch.systemPrompt, effort: launch.effort, mcpUrl: host.url, toolNames: launch.tools.map((x) => x.name), cwd: launch.cwd, resume: target.sessionId, fork: true });
 		} catch { finish("failed", "start"); return; }
 		proc.onLine((v) => {
 			if (finished) return;
@@ -145,23 +158,29 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 		try { proc.write({ type: "user", message: { role: "user", content: [{ type: "text", text: PING_PROMPT }] } }); } catch { finish("failed", "write"); }
 	}
 
+	/** claude's `resetsAt` (epoch seconds) as ms, or undefined when it is missing or not a number. `Number(null)` and `Number("")` are 0, so those are rejected first. */
+	function resetsAtMs(resetsAt: unknown): number | undefined {
+		if (resetsAt === undefined || resetsAt === null || resetsAt === "") return undefined;
+		const seconds = Number(resetsAt);
+		return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+	}
+
 	function noteRateLimit(info: any) {
-		const reset = Number(info?.resetsAt);
-		quota = { status: typeof info?.status === "string" ? info.status : undefined, resetsAtMs: info?.resetsAt !== undefined && info?.resetsAt !== null && info?.resetsAt !== "" && Number.isFinite(reset) ? reset * 1000 : undefined };
+		quota = { status: typeof info?.status === "string" ? info.status : undefined, resetsAtMs: resetsAtMs(info?.resetsAt) };
 	}
 
 	function disarm(hard = false) {
 		epoch++;
 		cancelTimer?.();
 		cancelTimer = undefined;
-		target = undefined;
-		fork?.abort(hard);
+		getTarget = undefined;
+		activePing?.abort(hard);
 	}
 
 	function arm(next: () => KeepaliveTarget | undefined) {
 		disarm();
 		if (!settings()?.enabled) return;
-		target = next;
+		getTarget = next;
 		idleSince = warmSince = deps.now();
 		schedule();
 	}

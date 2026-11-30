@@ -1,10 +1,9 @@
 // Wiring between Pi's extension API and the relay provider. Free of runtime Pi imports
 // (pi-ai functions are injected) so the registration contract is unit-testable.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createStats } from "./stats.ts";
 import { createRelayProvider, type PiAiFns, type TurnReport } from "./provider.ts";
-import { createSession, type RelaySession, type TurnInfo } from "./session.ts";
-import type { PingReport } from "./keepalive.ts";
-import type { KeepaliveSettings } from "./settings.ts";
+import { createSession, type RelaySession, type SessionDeps, type TurnInfo } from "./session.ts";
 import { createMcpHost } from "./mcp-host.ts";
 import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts } from "./claude-process.ts";
 import { createRateLimitHandler, STATUS_ID } from "./rate-limit.ts";
@@ -30,9 +29,12 @@ export interface RegisterDeps {
 	timingFile?: string;
 	/** Test seam: replaces the pi-tui loader of the `/claude-relay` menu. */
 	loadTuiLib?: () => Promise<TuiLib>;
-	/** Test seam: replaces the claude-backed session factory. `keepalive` is what a session needs to keep its prompt cache warm (the setting and the ping report sink). */
-	newSession?: (key: string, onTurn: (info: TurnInfo) => void, keepalive: { keepalive: () => KeepaliveSettings; onKeepalive: (report: PingReport) => void }) => RelaySession;
+	/** Test seam: replaces the claude-backed session factory. `keepalive` is what a session needs to keep its prompt cache warm (the settings getter and the ping report sink). */
+	newSession?: (key: string, onTurn: (info: TurnInfo) => void, keepalive: SessionKeepalive) => RelaySession;
 }
+
+/** What a session needs to keep its prompt cache warm: the keepalive settings getter and the sink for its ping reports. */
+type SessionKeepalive = Required<Pick<SessionDeps, "keepaliveSettings" | "onKeepalive">>;
 
 /** `PI_CLAUDE_RELAY_DEBUG_LOG=<file>`: one JSON line per settled turn, hashes and counts only (never prompt text, tool arguments, credentials or the MCP URL); a failed turn adds its error message and the shapes of claude's last events. */
 function debugLogWriter(env: NodeJS.ProcessEnv) {
@@ -82,12 +84,19 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	sweepStaleTranscripts(configDir, STALE_TRANSCRIPT_MS);
 	const timing = createTiming({ file: deps.timingFile ?? join(agentHome, "claude-relay-timing.jsonl"), enabled: () => settings.timing() });
 	const writeDebugLog = debugLogWriter(env);
-	// The pings of a session are counted by the provider's stats (they are not turns); the provider exists by the time a session is created.
-	const keepalive = { keepalive: () => settings.keepalive(), onKeepalive: (report: PingReport) => provider.stats.recordPing(report) };
+	// The stats exist before the provider so the pings of a session (which are not turns) can be counted into them.
+	const stats = createStats();
+	const keepalive: SessionKeepalive = { keepaliveSettings: () => settings.keepalive(), onKeepalive: (report) => stats.recordPing(report) };
+	const createClaudeSession = (_key: string, onTurn: (info: TurnInfo) => void, sessionKeepalive: SessionKeepalive) => createSession({
+		spawn: (o) => spawnClaude(o, undefined, configDir), removeTranscripts: (ids) => removeTranscriptsLater(configDir, ids), createHost: (tools) => createMcpHost({ tools }),
+		api: API, provider: PROVIDER, onTurn, timing: () => settings.timing(), ...sessionKeepalive,
+	});
+	const newSession = deps.newSession ?? createClaudeSession;
 	const provider = createRelayProvider({
 		piAi: deps.piAi,
 		cwd: deps.cwd ?? (() => process.cwd()),
-		newSession: (key, onTurn) => (deps.newSession ?? ((_key, turn, ka) => createSession({ spawn: (o) => spawnClaude(o, undefined, configDir), removeTranscripts: (ids) => removeTranscriptsLater(configDir, ids), createHost: (tools) => createMcpHost({ tools }), api: API, provider: PROVIDER, onTurn: turn, timing: () => settings.timing(), ...ka })))(key, onTurn, keepalive),
+		stats,
+		newSession: (key, onTurn) => newSession(key, onTurn, keepalive),
 		onTurn: (report) => { writeDebugLog(report); timing.record(report); },
 	});
 	pi.registerProvider(PROVIDER, providerConfig(provider.streamSimple) as any);

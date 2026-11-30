@@ -123,7 +123,7 @@ export interface SessionDeps {
 	/** Best-effort removal of the transcript files of these claude session ids (see `removeSessionTranscripts`). Called when the session closes and when a flattened replay replaces a session. */
 	removeTranscripts?: (sessionIds: string[]) => void;
 	/** The cache keepalive settings (see `createKeepalive`); read when the session goes idle and whenever a ping is due. Absent: no pings. */
-	keepalive?: () => KeepaliveSettings;
+	keepaliveSettings?: () => KeepaliveSettings;
 	/** Called once per ping (ok, skipped or failed), never through `onTurn`. Observer errors are ignored. */
 	onKeepalive?: (report: PingReport) => void;
 }
@@ -238,8 +238,8 @@ interface Mark { marks: Omit<TurnTiming, "model" | "settle">; at: () => number }
 
 export function createSession(deps: SessionDeps): RelaySession {
 	const keepalive = createKeepalive({
-		settings: () => deps.keepalive?.(), spawn: deps.spawn, createHost: deps.createHost, setTimer: deps.setTimer ?? defaultTimer, now: deps.now ?? Date.now,
-		removeTranscripts: (ids) => deps.removeTranscripts?.(ids), report: deps.onKeepalive,
+		settings: () => deps.keepaliveSettings?.(), spawn: deps.spawn, createHost: deps.createHost, setTimer: deps.setTimer ?? defaultTimer, now: deps.now ?? Date.now,
+		removeTranscripts: (ids) => deps.removeTranscripts?.(ids), onKeepalive: deps.onKeepalive,
 		api: deps.api, provider: deps.provider, toolPrefix: TOOL_PREFIX, isSessionId: (id): id is string => typeof id === "string" && SESSION_ID_PATTERN.test(id),
 	});
 	let proc: ClaudeProc | undefined;

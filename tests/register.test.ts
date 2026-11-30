@@ -750,10 +750,10 @@ test("sessions get the keepalive setting and a report sink that feeds /claude-re
 		const command = (args: string) => f.commands["claude-relay"].handler(args, ctx);
 		provider.streamSimple(claudeModel, { messages: [{ role: "user", content: "x", timestamp: 1 }] } as any, { sessionId: "main" } as any);
 		await flush();
-		assert.deepEqual(ka.keepalive(), { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 });
+		assert.deepEqual(ka.keepaliveSettings(), { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 });
 		await command("keepalive on");
 		assert.deepEqual(notes.pop(), ["Claude relay cache keepalive: on (a ping every 55 min of idle time, up to 180 min)", "info"]);
-		assert.equal(ka.keepalive().enabled, true, "the session reads the live setting");
+		assert.equal(ka.keepaliveSettings().enabled, true, "the session reads the live setting");
 		await command("stats");
 		assert.doesNotMatch(notes.pop()![0], /keepalive/);
 		ka.onKeepalive({ status: "ok", input: 3, output: 2, cacheRead: 50000, cacheWrite: 120 });

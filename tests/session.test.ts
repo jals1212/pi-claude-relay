@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSession, STEER_LEAD_MS, type TurnInfo, buildClaudeArgs, claudeSystemPrompt, buildChildEnv, mcpConfig, claudeCredential, toClaudeUserContent, type ClaudeProc, type SpawnOptions } from "../src/session.ts";
+import { createSession, STEER_LEAD_MS, type TurnInfo, buildClaudeArgs, claudeSystemPrompt, buildChildEnv, mcpConfig, claudeCredential, toClaudeUserContent, type ClaudeProc, type SpawnOptions, type StreamRequest } from "../src/session.ts";
 import type { RelayEvent } from "../src/turn.ts";
 import type { PiMessage } from "../src/sync.ts";
 
@@ -88,20 +88,20 @@ class ManualTimers {
 	fireMs(ms: number) { for (const t of this.live().filter((x) => x.ms === ms)) { t.cancelled = true; t.cb(); } }
 }
 
-function setup(hooks: { spawnError?: Error; prepareHost?: (h: FakeHost) => void; onTurn?: (info: TurnInfo) => void; timers?: ManualTimers; removeTranscripts?: (ids: string[]) => void; timing?: () => boolean; clock?: () => number; keepalive?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number }; onKeepalive?: (r: any) => void; now?: () => number; prepareProc?: (p: FakeProc) => void } = {}) {
+function setup(hooks: { spawnError?: Error; prepareHost?: (h: FakeHost) => void; onTurn?: (info: TurnInfo) => void; timers?: ManualTimers; removeTranscripts?: (ids: string[]) => void; timing?: () => boolean; clock?: () => number; keepaliveSettings?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number }; onKeepalive?: (r: any) => void; now?: () => number; prepareProc?: (p: FakeProc) => void } = {}) {
 	const procs: FakeProc[] = [];
 	const hosts: FakeHost[] = [];
 	const session = createSession({
 		spawn: (o) => { if (hooks.spawnError) throw hooks.spawnError; const p = new FakeProc(o); hooks.prepareProc?.(p); procs.push(p); return p; },
 		createHost: (t) => { const h = new FakeHost(t); hooks.prepareHost?.(h); hosts.push(h); return h as any; },
-		api: "anthropic-messages", provider: "anthropic", now: hooks.now ?? (() => 5), onTurn: hooks.onTurn, keepalive: hooks.keepalive, onKeepalive: hooks.onKeepalive,
+		api: "anthropic-messages", provider: "anthropic", now: hooks.now ?? (() => 5), onTurn: hooks.onTurn, keepaliveSettings: hooks.keepaliveSettings, onKeepalive: hooks.onKeepalive,
 		setTimer: hooks.timers?.set, removeTranscripts: hooks.removeTranscripts, timing: hooks.timing, clock: hooks.clock,
 	});
 	return { session, procs, hosts };
 }
 
 /** Run one stream() call; `drive` acts as claude once the request was written. */
-async function turn(session: ReturnType<typeof createSession>, messages: PiMessage[], drive: () => void, extra: Partial<typeof base> & { signal?: AbortSignal } = {}) {
+async function turn(session: ReturnType<typeof createSession>, messages: PiMessage[], drive: () => void, extra: Partial<Omit<StreamRequest, "messages">> = {}) {
 	const events: RelayEvent[] = [];
 	const p = session.stream({ ...base, ...extra, messages }, (e) => events.push(structuredClone(e)));
 	await new Promise((r) => setImmediate(r));
@@ -1732,16 +1732,16 @@ const PING_USAGE = { input_tokens: 3, output_tokens: 2, cache_read_input_tokens:
 const T0 = 1_700_000_000_000;
 
 /** A session with the keepalive on, a controllable clock, and every callback recorded. */
-function kaSetup(hooks: { keepalive?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number }; prepareHost?: (h: FakeHost) => void; prepareProc?: (p: FakeProc) => void } = {}) {
+function kaSetup(hooks: { keepaliveSettings?: () => { enabled: boolean; intervalMinutes: number; maxIdleMinutes: number }; prepareHost?: (h: FakeHost) => void; prepareProc?: (p: FakeProc) => void } = {}) {
 	const timers = new ManualTimers();
 	const clock = { now: T0 };
 	const pings: any[] = [];
 	const infos: TurnInfo[] = [];
 	const removed: string[][] = [];
-	const s = setup({ timers, prepareHost: hooks.prepareHost, prepareProc: hooks.prepareProc, now: () => clock.now, keepalive: hooks.keepalive ?? KA_ON, onKeepalive: (r) => pings.push(structuredClone(r)), onTurn: (i) => infos.push(structuredClone(i)), removeTranscripts: (ids) => removed.push([...ids]) });
+	const s = setup({ timers, prepareHost: hooks.prepareHost, prepareProc: hooks.prepareProc, now: () => clock.now, keepaliveSettings: hooks.keepaliveSettings ?? KA_ON, onKeepalive: (r) => pings.push(structuredClone(r)), onTurn: (i) => infos.push(structuredClone(i)), removeTranscripts: (ids) => removed.push([...ids]) });
 	/** One real turn that settles with `stop`; returns the assistant message for the next request. */
-	const real = async (history: PiMessage[], text: string, extra: Partial<typeof base> & { signal?: AbortSignal; throwaway?: boolean } = {}) => {
-		const events = await turn(s.session, [...history, u(text)], () => cachedText(s.procs[0], "m" + history.length, USAGE_A), extra as any);
+	const real = async (history: PiMessage[], text: string, extra: Partial<Omit<StreamRequest, "messages">> = {}) => {
+		const events = await turn(s.session, [...history, u(text)], () => cachedText(s.procs[0], "m" + history.length, USAGE_A), extra);
 		s.procs[0].emit({ type: "result", subtype: "success", is_error: false });
 		return [...history, u(text), (events.at(-1) as any).message] as PiMessage[];
 	};
@@ -1766,7 +1766,8 @@ test("buildClaudeArgs: `fork` adds --fork-session right after --resume; resume a
 	assert.equal(resumed.includes("--fork-session"), false);
 	assert.deepEqual(forked.filter((a) => a !== "--fork-session"), resumed);
 	assert.equal(buildClaudeArgs({ ...o, sessionId: "S", fork: true }).includes("--fork-session"), false, "fork only means something with resume");
-	assert.deepEqual(buildClaudeArgs(o).slice(at(buildClaudeArgs(o), "--no-session-persistence"), at(buildClaudeArgs(o), "--no-session-persistence") + 1), ["--no-session-persistence"]);
+	const throwawayArgs = buildClaudeArgs(o);
+	assert.deepEqual(throwawayArgs.slice(at(throwawayArgs, "--no-session-persistence"), at(throwawayArgs, "--no-session-persistence") + 1), ["--no-session-persistence"]);
 });
 
 test("keepalive arms one idle timer after a real turn that stopped, only while enabled", async () => {
@@ -1779,14 +1780,14 @@ test("keepalive arms one idle timer after a real turn that stopped, only while e
 });
 
 test("keepalive reads the interval from the setting when it arms", async () => {
-	const k = kaSetup({ keepalive: () => ({ enabled: true, intervalMinutes: 20, maxIdleMinutes: 60 }) });
+	const k = kaSetup({ keepaliveSettings: () => ({ enabled: true, intervalMinutes: 20, maxIdleMinutes: 60 }) });
 	await k.real([], "hola");
 	assert.deepEqual(k.timers.live().map((t) => t.ms), [20 * MIN]);
 });
 
 test("no keepalive timer while disabled; the setting is read at arm time", async () => {
 	let enabled = false;
-	const k = kaSetup({ keepalive: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
+	const k = kaSetup({ keepaliveSettings: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
 	const h1 = await k.real([], "hola");
 	assert.equal(k.timers.live().length, 0);
 	enabled = true;
@@ -1915,7 +1916,7 @@ test("pings stop once the idle time reaches the cap, until the next real turn", 
 
 test("a keepalive switched off while idle stops the pings at the next due time", async () => {
 	let enabled = true;
-	const k = kaSetup({ keepalive: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
+	const k = kaSetup({ keepaliveSettings: () => ({ enabled, intervalMinutes: 55, maxIdleMinutes: 180 }) });
 	await k.real([], "hola");
 	enabled = false;
 	await firePing(k.timers);
@@ -2043,7 +2044,7 @@ test("a fork whose host or spawn fails reports a failed ping and leaves the sess
 	const session = createSession({
 		spawn: (o) => { calls++; if (calls > 1) throw new Error("no claude"); const p = new FakeProc(o); procs.push(p); return p; },
 		createHost: (t) => new FakeHost(t) as any,
-		api: "anthropic-messages", provider: "anthropic", now: () => T0, setTimer: timers.set, keepalive: KA_ON, onKeepalive: (r) => pings.push(r),
+		api: "anthropic-messages", provider: "anthropic", now: () => T0, setTimer: timers.set, keepaliveSettings: KA_ON, onKeepalive: (r) => pings.push(r),
 	});
 	await turn(session, [u("hola")], () => cachedText(procs[0], "m1", USAGE_A));
 	await firePing(timers);
