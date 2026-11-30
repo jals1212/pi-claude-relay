@@ -86,10 +86,13 @@ export interface KeepaliveSettings {
 }
 export const DEFAULT_KEEPALIVE: KeepaliveSettings = { enabled: false, intervalMinutes: 55, maxIdleMinutes: 180 };
 
-/** Each field alone: a missing, unreadable or invalid value (a non-boolean `enabled`, minutes that are not a finite number of at least 1) means that field's default. */
+/** Longest interval or idle cap: a timer of more than 2^31-1 ms (~35,791 min) would fire at once in Node, so the minutes stop at 24 h. */
+export const MAX_KEEPALIVE_MINUTES = 1440;
+
+/** Each field alone: a missing, unreadable or invalid value (a non-boolean `enabled`, minutes that are not a finite number from 1 to 1440) means that field's default. */
 function toKeepalive(raw: Record<string, unknown>): KeepaliveSettings {
 	const k = isObj(raw.keepalive) ? raw.keepalive : {};
-	const minutes = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 1 ? v : fallback);
+	const minutes = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= MAX_KEEPALIVE_MINUTES ? v : fallback);
 	return {
 		enabled: typeof k.enabled === "boolean" ? k.enabled : DEFAULT_KEEPALIVE.enabled,
 		intervalMinutes: minutes(k.intervalMinutes, DEFAULT_KEEPALIVE.intervalMinutes),

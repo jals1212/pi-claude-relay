@@ -10,7 +10,7 @@ import type { KeepaliveSettings } from "./settings.ts";
 /** What one ping did. Tokens are what the fork reported (0 for a skipped ping). `reason` names why a ping was skipped or failed. */
 export interface PingReport {
 	status: "ok" | "skipped" | "failed";
-	/** skipped: `quota`. failed: `start`, `timeout`, `exit`, `error`, `tool`, `empty`, `interrupted`. */
+	/** skipped: `quota`. failed: `start` (host or process did not start), `write` (the ping line could not be sent), `timeout`, `exit`, `error`, `tool`, `empty`, `interrupted`. */
 	reason?: string;
 	input: number; output: number; cacheRead: number; cacheWrite: number;
 }
@@ -47,6 +47,8 @@ export const PING_PROMPT = "Reply with exactly: ok";
 /** A ping that has no `result` after this long is killed. */
 export const PING_TIMEOUT_MS = 60_000;
 const MINUTE_MS = 60_000;
+/** Anthropic's prompt cache entry (claude writes the 1 h kind): a ping due after this long without a cache touch finds it cold. */
+export const CACHE_TTL_MS = 60 * MINUTE_MS;
 
 interface Fork { abort(hard: boolean): void }
 
@@ -54,6 +56,8 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 	let cancelTimer: (() => void) | undefined;
 	let target: (() => KeepaliveTarget | undefined) | undefined;
 	let idleSince = 0;
+	/** When the cache was last touched: the real turn that went idle, or the last ping that completed. */
+	let warmSince = 0;
 	let quota: { status?: string; resetsAtMs?: number } | undefined;
 	let fork: Fork | undefined;
 	/** Bumped by `disarm`: a timer or ping callback of an older idle period does nothing. */
@@ -76,6 +80,7 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 		const t = target?.();
 		if (!s?.enabled || !t) return;
 		if (deps.now() - idleSince >= s.maxIdleMinutes * MINUTE_MS) return; // idle for too long: no more pings until the next real turn
+		if (deps.now() - warmSince >= CACHE_TTL_MS) return; // late timer (sleep): the cache is cold, a ping would only rewrite it; stop silently until the next real turn
 		if (quota?.status === "rejected" && (quota.resetsAtMs === undefined || quota.resetsAtMs > deps.now())) {
 			report({ status: "skipped", reason: "quota", ...none });
 			schedule();
@@ -106,6 +111,7 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 			if (host) { try { host.failAll("Cache keepalive ping finished"); } catch { /* ignore */ } void Promise.resolve(host.close()).catch(() => {}); }
 			if (forkId && forkId !== t.sessionId) { try { deps.removeTranscripts?.([forkId]); } catch { /* best effort */ } }
 			const u = mapper.message.usage;
+			if (status === "ok" && mine === epoch) warmSince = deps.now();
 			report({ status, ...(reason ? { reason } : {}), input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite });
 			if (mine === epoch) schedule();
 		};
@@ -115,7 +121,8 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 
 		try { host = deps.createHost(launch.tools); } catch { finish("failed", "start"); return; }
 		try { await host.start(); } catch { finish("failed", "start"); return; }
-		if (finished) return;
+		// Finished while start() was pending: `finish` closed a host that was still starting, so close it again now that it is up.
+		if (finished) { void Promise.resolve(host.close()).catch(() => {}); return; }
 		try {
 			proc = deps.spawn({ credential: launch.credential, model: launch.model, systemPrompt: launch.systemPrompt, effort: launch.effort, mcpUrl: host.url, toolNames: launch.tools.map((x) => x.name), cwd: launch.cwd, resume: t.sessionId, fork: true });
 		} catch { finish("failed", "start"); return; }
@@ -135,7 +142,7 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 			}
 		});
 		proc.onExit(() => finish("failed", "exit"));
-		try { proc.write({ type: "user", message: { role: "user", content: [{ type: "text", text: PING_PROMPT }] } }); } catch { finish("failed", "start"); }
+		try { proc.write({ type: "user", message: { role: "user", content: [{ type: "text", text: PING_PROMPT }] } }); } catch { finish("failed", "write"); }
 	}
 
 	function noteRateLimit(info: any) {
@@ -155,7 +162,7 @@ export function createKeepalive(deps: KeepaliveDeps): Keepalive {
 		disarm();
 		if (!settings()?.enabled) return;
 		target = next;
-		idleSince = deps.now();
+		idleSince = warmSince = deps.now();
 		schedule();
 	}
 
