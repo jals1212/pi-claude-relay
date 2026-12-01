@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.5.2
+
+### Fixed
+
+- `claude` no longer fails to start with `ENOENT: no such file or directory, mkdtemp` after the system temp folder is cleaned while Pi is running (common on Windows, where `TEMP` can point at a per-session subfolder that the cleanup deletes). The system prompt and MCP config files now live in a private `0700` directory under `<agent home>/claude-relay/launch/` (per space with pi-spaces) instead of the system temp folder; each directory is removed when its `claude` process ends, and one left behind by a crash is swept at the next start after seven days.
+
 ## 0.5.1
 
 ### Fixed
