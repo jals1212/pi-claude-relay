@@ -5,7 +5,7 @@ import { createStats } from "./stats.ts";
 import { createRelayProvider, type PiAiFns, type TurnReport } from "./provider.ts";
 import { createSession, type RelaySession, type SessionDeps, type TurnInfo } from "./session.ts";
 import { createMcpHost } from "./mcp-host.ts";
-import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts } from "./claude-process.ts";
+import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts, sweepStaleLaunchDirs } from "./claude-process.ts";
 import { createRateLimitHandler, STATUS_ID } from "./rate-limit.ts";
 import { paint, themeOf, type Segment } from "./footer-color.ts";
 import { createHash } from "node:crypto";
@@ -82,6 +82,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	const configDir = deps.configDir ?? join(agentHome, "claude-relay");
 	const settings = createSettings(deps.settingsFile ?? join(agentHome, "claude-relay-settings.json"));
 	sweepStaleTranscripts(configDir, STALE_TRANSCRIPT_MS);
+	sweepStaleLaunchDirs(configDir, STALE_TRANSCRIPT_MS);
 	const timing = createTiming({ file: deps.timingFile ?? join(agentHome, "claude-relay-timing.jsonl"), enabled: () => settings.timing() });
 	const writeDebugLog = debugLogWriter(env);
 	// The stats exist before the provider so the pings of a session (which are not turns) can be counted into them.

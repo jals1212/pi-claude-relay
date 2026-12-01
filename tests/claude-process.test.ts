@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts } from "../src/claude-process.ts";
+import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts, sweepStaleLaunchDirs } from "../src/claude-process.ts";
 import { claudeSystemPrompt } from "../src/session.ts";
 
 // Fake claude: reports its argv plus the content and mode of the files it was given, then waits for stdin to close.
@@ -84,16 +84,58 @@ function withTmpdir(fn: (tmp: string) => void) {
 	}
 }
 
+const launchDir = join(configDir, "launch");
+
 test("spawnClaude removes its launch dir when writing a launch file throws", () => withTmpdir((tmp) => {
 	const badPrompt = { toString() { throw new Error("boom"); } } as any;
 	assert.throws(() => spawnClaude({ ...opts, systemPrompt: badPrompt, cwd: tmp }, "true", configDir));
+	assert.deepEqual(readdirSync(launchDir), []);
 	assert.deepEqual(readdirSync(tmp), []);
 }));
 
 test("spawnClaude removes its launch dir when building the claude args throws", () => withTmpdir((tmp) => {
 	assert.throws(() => spawnClaude({ ...opts, toolNames: undefined as any, cwd: tmp }, "true", configDir));
+	assert.deepEqual(readdirSync(launchDir), []);
 	assert.deepEqual(readdirSync(tmp), []);
 }));
+
+test("spawnClaude writes its launch files under <configDir>/launch, so a deleted system temp dir does not stop claude from starting", async () => {
+	const gone = mkdtempSync(join(tmpdir(), "relay-gone-"));
+	rmSync(gone, { recursive: true, force: true }); // the user cleaned the temp folder mid-session
+	const bin = fakeBin();
+	const prev = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+	process.env.TMPDIR = process.env.TEMP = process.env.TMP = gone;
+	try {
+		const { proc, first } = start(bin);
+		const r = await first;
+		assert.equal(r.sp.path.startsWith(join(launchDir, "pi-claude-relay-")), true, r.sp.path);
+		assert.equal(statSync(launchDir).mode & 0o777, 0o700, "the launch dir is private");
+		assert.equal(existsSync(gone), false, "the missing temp dir is not recreated");
+		proc.kill();
+		assert.equal(existsSync(r.sp.path), false, "launch files are removed on kill");
+	} finally {
+		for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+	}
+});
+
+test("sweepStaleLaunchDirs removes only old pi-claude-relay-* dirs inside launch/, never follows symlinks and never throws", () => {
+	const root = mkdtempSync(join(tmpdir(), "relay-launch-sweep-"));
+	try {
+		const cfg = join(root, "cfg"), launch = join(cfg, "launch"), outside = join(root, "outside");
+		mkdirSync(outside); mkdirSync(launch, { recursive: true });
+		writeFileSync(join(outside, "keep.txt"), "precious");
+		const now = Date.now(), old = (now - 8 * 86400_000) / 1000;
+		for (const name of ["pi-claude-relay-old", "pi-claude-relay-new", "other-old"]) { mkdirSync(join(launch, name)); writeFileSync(join(launch, name, "mcp.json"), "{}"); }
+		utimesSync(join(launch, "pi-claude-relay-old"), old, old);
+		utimesSync(join(launch, "other-old"), old, old);
+		symlinkSync(outside, join(launch, "pi-claude-relay-link"));
+		utimesSync(outside, old, old);
+		sweepStaleLaunchDirs(cfg, 7 * 86400_000, now);
+		assert.deepEqual(readdirSync(launch).sort(), ["other-old", "pi-claude-relay-link", "pi-claude-relay-new"]);
+		assert.equal(readFileSync(join(outside, "keep.txt"), "utf8"), "precious");
+		assert.doesNotThrow(() => sweepStaleLaunchDirs(join(root, "missing"), 1, now));
+	} finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const waitDead = async (pid: number) => { for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50)); return !alive(pid); };

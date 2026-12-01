@@ -1,16 +1,25 @@
 // Spawns the official `claude` binary in stream-json mode.
 import { spawn } from "node:child_process";
 import { mkdirSync, chmodSync, mkdtempSync, writeFileSync, rmSync, lstatSync, readdirSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mcpConfig, buildClaudeArgs, claudeSystemPrompt, buildChildEnv, SESSION_ID_PATTERN, type ClaudeProc, type SpawnOptions } from "./session.ts";
 import { createLineReader } from "./sync.ts";
 
 const STDERR_KEEP = 8192;
 
-/** Writes the system prompt and MCP config to a fresh 0700 directory with 0600 files; returns their paths and a cleanup. */
-function writeLaunchFiles(opts: SpawnOptions) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-claude-relay-"));
+/** Launch dirs are named `<LAUNCH_PREFIX>XXXXXX` inside `<configDir>/launch`. */
+const LAUNCH_PREFIX = "pi-claude-relay-";
+
+/**
+ * Writes the system prompt and MCP config to a fresh 0700 directory with 0600 files; returns their paths and a cleanup.
+ * The directory lives under `<configDir>/launch`, not the system temp dir: a temp dir cleaned mid-session (TEMP/TMPDIR still
+ * pointing at a deleted folder) would otherwise make every later claude start fail with ENOENT.
+ */
+function writeLaunchFiles(opts: SpawnOptions, configDir: string) {
+	const base = join(configDir, "launch");
+	mkdirSync(base, { recursive: true, mode: 0o700 });
+	chmodSync(base, 0o700); // an existing dir may be looser
+	const dir = mkdtempSync(join(base, LAUNCH_PREFIX));
 	const cleanup = () => rmSync(dir, { recursive: true, force: true });
 	const systemPromptFile = join(dir, "system-prompt.txt");
 	const mcpConfigFile = join(dir, "mcp.json");
@@ -61,10 +70,26 @@ export function sweepStaleTranscripts(configDir: string, maxAgeMs: number, now =
 	} catch { /* no projects directory yet, or unreadable */ }
 }
 
+/**
+ * Removes launch dirs not touched for `maxAgeMs` (left behind by a Pi that crashed or was killed). Only real `pi-claude-relay-*`
+ * directories directly under a real `<configDir>/launch` are removed; a symlink is never followed. Never throws.
+ */
+export function sweepStaleLaunchDirs(configDir: string, maxAgeMs: number, now = Date.now()): void {
+	try {
+		const base = join(configDir, "launch");
+		if (!lstatSync(base).isDirectory()) return;
+		for (const entry of readdirSync(base, { withFileTypes: true })) {
+			if (!entry.isDirectory() || !entry.name.startsWith(LAUNCH_PREFIX)) continue; // a Dirent of a symlink is not a directory
+			const dir = join(base, entry.name);
+			try { if (now - lstatSync(dir).mtimeMs > maxAgeMs) rmSync(dir, { recursive: true, force: true }); } catch { /* missing or busy */ }
+		}
+	} catch { /* no launch directory yet, or unreadable */ }
+}
+
 export function spawnClaude(opts: SpawnOptions, bin = process.env.PI_CLAUDE_RELAY_CLAUDE_BIN || "claude", configDir: string): ClaudeProc {
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	chmodSync(configDir, 0o700); // an existing dir may be looser
-	const files = writeLaunchFiles(opts);
+	const files = writeLaunchFiles(opts, configDir);
 	let child: ReturnType<typeof spawn>;
 	try {
 		const args = buildClaudeArgs({ model: opts.model, effort: opts.effort, toolNames: opts.toolNames, systemPromptFile: files.systemPromptFile, mcpConfigFile: files.mcpConfigFile, sessionId: opts.sessionId, resume: opts.resume, fork: opts.fork });
