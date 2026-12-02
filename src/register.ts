@@ -107,12 +107,13 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	const rateLimit = createRateLimitHandler({ notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
 	pi.on("after_provider_response", rateLimit as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay settings menu (no arguments), stats (prompt cache and latency), the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]]",
+		description: "Claude relay settings menu (no arguments), stats (prompt cache and latency), the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [settings | notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
-			// No arguments in an interactive Pi: the settings menu; anywhere else (or if it cannot open) the text command.
-			if (!args.trim() && await openRelayMenu(ctx as any, { settings, stats: provider.stats, timing, loadLib: deps.loadTuiLib, onUsageStatus: () => rateLimit.refresh(ctx as any) })) return;
-			runRelayCommand(args, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any));
+			// No arguments or `settings` in an interactive Pi: the settings menu; anywhere else (or if it cannot open) the usage text.
+			const menu = !args.trim() || args.trim().toLowerCase() === "settings";
+			if (menu && await openRelayMenu(ctx as any, { settings, stats: provider.stats, timing, loadLib: deps.loadTuiLib, onUsageStatus: () => rateLimit.refresh(ctx as any) })) return;
+			runRelayCommand(menu ? "" : args, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any));
 		},
 	});
 	pi.on("session_start", (_event, ctx) => {

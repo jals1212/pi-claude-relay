@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyMenuChange, canOpenMenu, menuItems, openRelayMenu, MENU_IDS, type MenuItem, type TuiLib } from "../src/menu.ts";
@@ -58,6 +58,26 @@ test("menu items: both pop-ups and timing as on/off toggles with the current val
 		assert.ok(byId[MENU_IDS.stats].submenu);
 		assert.equal(byId[MENU_IDS.stats].label, "Stats");
 		assert.equal(items.some((i) => i.label === "Latency summary"), false, "one stats view, no separate latency view");
+	} finally { r.done(); }
+});
+
+test("the cache keepalive is an on/off menu item (off by default) placed after latency timing and before stats; toggling it keeps the minute settings", () => {
+	const r = rig();
+	try {
+		writeFileSync(r.file, JSON.stringify({ keepalive: { intervalMinutes: 30, maxIdleMinutes: 90 } }));
+		const settings = createSettings(r.file);
+		const items = menuItems({ ...r.deps, settings }, truncate);
+		const ids = items.map((i) => i.id);
+		const item = items.find((i) => i.id === MENU_IDS.keepalive)!;
+		assert.deepEqual([item.label, item.currentValue, item.values], ["Cache keepalive", "off", ["on", "off"]]);
+		assert.ok(item.description!.includes("30 min"));
+		assert.deepEqual(ids.slice(-3), [MENU_IDS.timing, MENU_IDS.keepalive, MENU_IDS.stats]);
+		assert.equal(applyMenuChange(MENU_IDS.keepalive, "on", settings), true);
+		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { keepalive: { intervalMinutes: 30, maxIdleMinutes: 90, enabled: true } });
+		assert.equal(createSettings(r.file).keepalive().enabled, true);
+		assert.equal(applyMenuChange(MENU_IDS.keepalive, "maybe", settings), undefined);
+		assert.equal(applyMenuChange(MENU_IDS.keepalive, "off", settings), true);
+		assert.deepEqual(createSettings(r.file).keepalive(), { enabled: false, intervalMinutes: 30, maxIdleMinutes: 90 });
 	} finally { r.done(); }
 });
 
@@ -146,6 +166,18 @@ test("without a usable UI the menu is not opened (text fallback): no ctx, print/
 		}
 		assert.equal(await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => { throw new Error("no pi-tui"); } }), false);
 		assert.equal(await openRelayMenu({ ...r.ctx, ui: { custom: async () => { throw new Error("tui"); } } }, r.deps), false);
+	} finally { r.done(); }
+});
+
+test("a menu that fails to open says why in a warning instead of failing silently", async () => {
+	const r = rig();
+	try {
+		assert.equal(await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => { throw new Error("Cannot find module '@earendil-works/pi-tui'"); } }), false);
+		assert.deepEqual(r.notes, [["Claude relay settings menu unavailable (Cannot find module '@earendil-works/pi-tui'); showing text instead.", "warning"]]);
+		r.notes.length = 0;
+		// A UI without a usable custom() is the normal text path, not a failure: no warning.
+		assert.equal(await openRelayMenu({ ...r.ctx, mode: "print" }, r.deps), false);
+		assert.deepEqual(r.notes, []);
 	} finally { r.done(); }
 });
 

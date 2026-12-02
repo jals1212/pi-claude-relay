@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.6.0
+
+### Added
+
+- The `/claude-relay` settings menu has a **Cache keepalive** on/off item, the same switch as `/claude-relay keepalive on|off`; its description shows the ping interval and idle limit.
+- `/claude-relay settings` opens the same menu as `/claude-relay` with no arguments and is the first argument completion, so the menu can be found from the autocomplete.
+
+### Fixed
+
+- `/claude-relay` with no arguments no longer falls back to the text output silently when the settings menu cannot open: a warning names the cause (`Claude relay settings menu unavailable (<reason>); showing text instead.`).
+
 ## 0.5.2
 
 ### Fixed

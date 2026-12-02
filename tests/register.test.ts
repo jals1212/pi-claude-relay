@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
+const USAGE = "Usage: /claude-relay settings | notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -149,7 +149,7 @@ test("registers the claude-relay command with a description and argument complet
 		assert.equal(typeof cmd.handler, "function");
 		assert.equal(typeof cmd.description, "string");
 		const labels = (items: any) => (items ?? []).map((i: any) => i.value);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["settings", "notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("status ")), ["status on", "status off"]);
 		assert.match(cmd.description, /status/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
@@ -612,6 +612,14 @@ test("/claude-relay without arguments: opens the settings menu in an interactive
 		assert.equal(opened, 1);
 		assert.deepEqual(notes.slice(3), [[USAGE, "warning"], [USAGE, "warning"]]);
 		assert.ok(items.length >= 3);
+		// `settings` is the named form of the no-argument menu: it opens it in the TUI and is the usage text elsewhere.
+		await handler("settings", { ui, hasUI: true, mode: "tui" });
+		assert.equal(opened, 2);
+		await handler("  Settings ", { ui, hasUI: true, mode: "tui" });
+		assert.equal(opened, 3);
+		await handler("settings", { ui, hasUI: true, mode: "rpc" });
+		assert.equal(opened, 3);
+		assert.deepEqual(notes.slice(5), [[USAGE, "warning"]]);
 	} finally { t.done(); }
 });
 

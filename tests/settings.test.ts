@@ -153,8 +153,10 @@ test("a later successful save of one switch does not undo an unsaved change of a
 }));
 
 test("completions offer timing and its on/off", () => {
-	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
+	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["settings", "notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
 	assert.deepEqual(relayArgumentCompletions("ti")?.map((i) => i.value), ["timing"]);
+	assert.deepEqual(relayArgumentCompletions("se")?.map((i) => i.value), ["settings"]);
+	assert.equal(relayArgumentCompletions("settings "), null);
 	assert.deepEqual(relayArgumentCompletions("timing ")?.map((i) => i.value), ["timing on", "timing off"]);
 	assert.equal(relayArgumentCompletions("timing on "), null);
 });

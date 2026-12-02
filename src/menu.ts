@@ -33,7 +33,7 @@ export async function loadTuiLib(): Promise<TuiLib> {
 	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any };
 }
 
-export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", label: "status.label", timing: "timing", stats: "stats" } as const;
+export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", label: "status.label", timing: "timing", keepalive: "keepalive", stats: "stats" } as const;
 const onOff = (on: boolean) => (on ? "on" : "off");
 
 export interface MenuDeps {
@@ -60,6 +60,7 @@ function infoView(lines: () => string[], truncate: TuiLib["truncateToWidth"]): N
 
 export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"]): MenuItem[] {
 	const notify = d.settings.notify();
+	const keepalive = d.settings.keepalive();
 	const items: MenuItem[] = [
 		{ id: MENU_IDS.warning, label: "Usage warning pop-up", description: "Pop-up when you approach a Claude usage limit.", currentValue: onOff(notify.warning), values: ["on", "off"] },
 		{ id: MENU_IDS.limit, label: "Usage limit pop-up", description: "Pop-up when a Claude usage limit is reached.", currentValue: onOff(notify.limit), values: ["on", "off"] },
@@ -68,6 +69,7 @@ export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"]): Men
 		{ id: MENU_IDS.resetFormat, label: "Reset time format", description: "full \"5h 63% (resets in 52m)\" or compact \"5h 63% ↻52m\".", currentValue: d.settings.resetFormat(), values: [...RESET_FORMATS] },
 		{ id: MENU_IDS.label, label: "Status bar label", description: "Prefix of the usage line: claude \"Claude 5h …\", relay \"⎍ 5h …\", loop \"🔁 5h …\", asterisk \"✳️ 5h …\", star \"✴️ 5h …\", or keycap \"*️⃣ 5h …\".", currentValue: d.settings.statusLabel(), values: [...STATUS_LABELS] },
 		{ id: MENU_IDS.timing, label: "Latency timing", description: `Record per-request latency (no prompt text) to ${d.timing?.file ?? "<agent home>/claude-relay-timing.jsonl"}. Off by default.`, currentValue: onOff(d.settings.timing()), values: ["on", "off"] },
+		{ id: MENU_IDS.keepalive, label: "Cache keepalive", description: `Keep claude's prompt cache warm while a session is idle: a ping every ${keepalive.intervalMinutes} min, up to ${keepalive.maxIdleMinutes} min. Off by default.`, currentValue: onOff(keepalive.enabled), values: ["on", "off"] },
 	];
 	// One view for both sources, shown whenever either is wired; statsText leaves out the part whose source is missing.
 	if (d.stats || d.timing) {
@@ -86,6 +88,7 @@ export function applyMenuChange(id: string, value: string, settings: Settings): 
 	const on = value === "on";
 	if (id === MENU_IDS.timing) return settings.setTiming(on);
 	if (id === MENU_IDS.usage) return settings.setUsageStatus(on);
+	if (id === MENU_IDS.keepalive) return settings.setKeepalive(on);
 	const kind: NotifyKind | undefined = id === MENU_IDS.warning ? "warning" : id === MENU_IDS.limit ? "limit" : undefined;
 	return kind ? settings.setNotify(kind, on) : undefined;
 }
@@ -131,7 +134,10 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 			};
 		});
 		return true;
-	} catch {
+	} catch (error) {
+		// Say why: a silent fallback hides a host change (e.g. pi-tui no longer resolving) behind the text output.
+		const reason = error instanceof Error ? error.message : String(error);
+		try { ctx!.ui!.notify?.(`Claude relay settings menu unavailable (${reason}); showing text instead.`, "warning"); } catch { /* ignore */ }
 		return false;
 	}
 }
