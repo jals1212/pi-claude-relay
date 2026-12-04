@@ -58,7 +58,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 
 ### Settings menu
 
-`/claude-relay` with no arguments (or `/claude-relay settings`) opens a settings menu in the style of Pi's `/settings` (Enter or Space toggles, Esc closes; the mouse wheel scrolls and a click selects, as in `/settings`). Each change is saved at once, per Pi space, exactly like the text commands below:
+`/claude-relay settings` opens a settings menu in the style of Pi's `/settings` (Enter or Space toggles, Esc closes; the mouse wheel scrolls and a click selects, as in `/settings`). Each change is saved at once, per Pi space, exactly like the text commands below:
 
 - **Usage warning pop-up** and **Usage limit pop-up** (see [Notifications](#notifications)),
 - **Usage in status bar**, **Reset time in status bar**, **Reset time format** and **Status bar label** (see [Usage in the status bar](#usage-in-the-status-bar)),
@@ -66,7 +66,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 - **Cache keepalive** (see [Cache keepalive](#cache-keepalive); its description shows the ping interval and idle limit),
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
-Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay` with no arguments (or `settings`) prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
+`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
 
 ### Settings file
 
@@ -170,7 +170,7 @@ Anthropic keeps a prompt cache entry for one hour. If you leave a Pi session idl
 
 ### Stats
 
-`/claude-relay stats` shows how well the relay keeps Anthropic's prompt cache warm in this Pi process (counters start at zero when Pi starts) and, while [latency timing](#latency-timing) is on, where the time of a request goes:
+`/claude-relay stats` (or `/claude-relay` with no arguments) shows how well the relay keeps Anthropic's prompt cache warm in this Pi process (counters start at zero when Pi starts) and, while [latency timing](#latency-timing) is on, where the time of a request goes:
 
 ```
 Claude relay stats: 12 turns · cache hit 91%

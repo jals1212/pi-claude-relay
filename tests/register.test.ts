@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay settings | notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
+const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -149,7 +149,7 @@ test("registers the claude-relay command with a description and argument complet
 		assert.equal(typeof cmd.handler, "function");
 		assert.equal(typeof cmd.description, "string");
 		const labels = (items: any) => (items ?? []).map((i: any) => i.value);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["settings", "notify", "stats", "timing", "status", "reset", "label", "keepalive"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("status ")), ["status on", "status off"]);
 		assert.match(cmd.description, /status/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
@@ -205,7 +205,7 @@ test("invalid input warns with the usage text and leaves state and file unchange
 		const { run, notes } = setup(t.file);
 		await run("notify limit off");
 		const before = readFileSync(t.file, "utf8");
-		for (const bad of ["", "bogus", "notify bogus", "notify warning", "notify warning maybe", "notify warning on extra", "notify on", "notify limit off now"]) {
+		for (const bad of ["bogus", "notify bogus", "notify warning", "notify warning maybe", "notify warning on extra", "notify on", "notify limit off now"]) {
 			notes.length = 0;
 			await run(bad);
 			assert.deepEqual(notes, [[USAGE, "warning"]], JSON.stringify(bad));
@@ -583,43 +583,61 @@ test("timing on: a settled turn appends one content-free JSON line asynchronousl
 	} finally { r.t.done(); }
 });
 
-test("/claude-relay without arguments: opens the settings menu in an interactive UI, text usage otherwise; text subcommands never open it", async () => {
+/** A relay with a fake pi-tui menu: counts how often the menu opens and records every notification. */
+function menuRig(file: string) {
+	const f = fakePi();
+	const menu = { opened: 0, items: [] as any[], last: undefined as any };
+	const lib = {
+		SettingsList: class { onChange: any; constructor(i: any[], _m: number, _t: any, onChange: any) { this.onChange = onChange; menu.items = i; menu.opened++; menu.last = this; } render() { return []; } invalidate() {} handleInput() {} },
+		getSettingsListTheme: () => ({}), truncateToWidth: (s: string) => s,
+	};
+	registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: file, loadTuiLib: async () => lib as any });
+	const notes: any[] = [];
+	const ui = { notify: (m: string, ty?: string) => notes.push([m, ty]), custom: async (factory: any) => { factory({ requestRender() {} }, {}, {}, () => {}); } };
+	return { menu, notes, ui, handler: f.commands["claude-relay"].handler, tui: { ui, hasUI: true, mode: "tui" } };
+}
+
+const EMPTY_STATS = "Claude relay stats: 0 turns · cache hit 0%\nprocess starts: 0 · restarts: 0\ncache warm requests answered locally: 0 · one-off requests: 0\nlatency timing: off (/claude-relay timing on records it)";
+
+test("/claude-relay without arguments shows the full stats in every mode and never opens the menu or writes settings", async () => {
 	const t = tmpSettings();
 	try {
-		const f = fakePi();
-		let opened = 0;
-		let items: any[] = [];
-		const lib = {
-			SettingsList: class { onChange: any; constructor(i: any[], _m: number, _t: any, onChange: any) { this.onChange = onChange; items = i; opened++; (this.constructor as any).last = this; } render() { return []; } invalidate() {} handleInput() {} },
-			getSettingsListTheme: () => ({}), truncateToWidth: (s: string) => s,
-		};
-		registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: t.file, loadTuiLib: async () => lib as any });
-		const notes: any[] = [];
-		const ui = { notify: (m: string, ty?: string) => notes.push([m, ty]), custom: async (factory: any) => { factory({ requestRender() {} }, {}, {}, () => {}); } };
-		const handler = f.commands["claude-relay"].handler;
-		await handler("", { ui, hasUI: true, mode: "tui" });
-		assert.equal(opened, 1);
-		assert.deepEqual(notes, []);
-		(lib.SettingsList as any).last.onChange("timing", "on");
+		const r = menuRig(t.file);
+		await r.handler("", r.tui);
+		await r.handler("   ", r.tui);
+		await r.handler("stats", r.tui);
+		await r.handler("", { ui: { notify: r.ui.notify }, hasUI: false, mode: "print" });
+		await r.handler("", { ui: r.ui, hasUI: true, mode: "rpc" });
+		await r.handler("", undefined);
+		assert.equal(r.menu.opened, 0);
+		assert.deepEqual(r.notes, Array(5).fill([EMPTY_STATS, "info"]), "one stats notification per call that has a UI");
+		assert.equal(existsSync(t.file), false);
+	} finally { t.done(); }
+});
+
+test("/claude-relay settings opens the menu in the TUI, shows the usage text without one; text subcommands never open it", async () => {
+	const t = tmpSettings();
+	try {
+		const r = menuRig(t.file);
+		await r.handler("settings", r.tui);
+		assert.equal(r.menu.opened, 1);
+		assert.deepEqual(r.notes, []);
+		assert.ok(r.menu.items.length >= 3);
+		r.menu.last.onChange("timing", "on");
 		assert.deepEqual(JSON.parse(readFileSync(t.file, "utf8")), { timing: true });
-		for (const args of ["notify", "stats", "timing"]) await handler(args, { ui, hasUI: true, mode: "tui" });
-		assert.equal(opened, 1, "text subcommands stay text");
-		assert.equal(notes.length, 3);
-		// print / RPC / no custom(): the text behavior, never a throw
-		await handler("", { ui: { notify: ui.notify }, hasUI: false, mode: "print" });
-		await handler("", { ui, hasUI: true, mode: "rpc" });
-		await handler("", undefined);
-		assert.equal(opened, 1);
-		assert.deepEqual(notes.slice(3), [[USAGE, "warning"], [USAGE, "warning"]]);
-		assert.ok(items.length >= 3);
-		// `settings` is the named form of the no-argument menu: it opens it in the TUI and is the usage text elsewhere.
-		await handler("settings", { ui, hasUI: true, mode: "tui" });
-		assert.equal(opened, 2);
-		await handler("  Settings ", { ui, hasUI: true, mode: "tui" });
-		assert.equal(opened, 3);
-		await handler("settings", { ui, hasUI: true, mode: "rpc" });
-		assert.equal(opened, 3);
-		assert.deepEqual(notes.slice(5), [[USAGE, "warning"]]);
+		await r.handler("  Settings ", r.tui);
+		assert.equal(r.menu.opened, 2);
+
+		for (const args of ["notify", "stats", "timing"]) await r.handler(args, r.tui);
+		assert.equal(r.menu.opened, 2, "text subcommands stay text");
+		assert.equal(r.notes.length, 3);
+
+		r.notes.length = 0;
+		await r.handler("settings", { ui: r.ui, hasUI: true, mode: "rpc" });
+		await r.handler("settings", { ui: { notify: r.ui.notify }, hasUI: false, mode: "print" });
+		await r.handler("settings", undefined);
+		assert.equal(r.menu.opened, 2);
+		assert.deepEqual(r.notes, [[USAGE, "warning"], [USAGE, "warning"]]);
 	} finally { t.done(); }
 });
 
@@ -733,7 +751,7 @@ test("the /claude-relay menu toggle updates the live footer without a restart", 
 		class L { items: any[]; onChange: any; constructor(items: any[], _m: number, _t: unknown, onChange: any) { this.items = items; this.onChange = onChange; list = this; } render() { return []; } invalidate() {} }
 		const s = statusSetup(t.file, { loadTuiLib: async () => ({ SettingsList: L as any, getSettingsListTheme: () => ({}), truncateToWidth: (x: string) => x }) });
 		const ctx = { ...s.ctx, mode: "tui", hasUI: true, ui: { ...s.ctx.ui, custom: async (factory: any) => { factory({ requestRender() {} }, undefined, {}, () => {}); } } };
-		await s.commands["claude-relay"].handler("", ctx);
+		await s.commands["claude-relay"].handler("settings", ctx);
 		assert.equal(list.items.find((i: any) => i.id === "status.usage").currentValue, "on");
 		s.handlers.after_provider_response(allowed(), ctx);
 		assert.deepEqual(s.status.at(-1), ["claude-relay", USAGE_LINE]);

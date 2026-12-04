@@ -1,4 +1,4 @@
-// `/claude-relay` with no arguments opens a settings menu in Pi's own /settings style (pi-tui `SettingsList`).
+// `/claude-relay settings` opens a settings menu in Pi's own /settings style (pi-tui `SettingsList`).
 // No runtime Pi imports here: the pi-tui pieces are loaded lazily (`loadTuiLib`) and injected, so the item list and the
 // toggle handling are unit-testable without a terminal, and a Pi without a usable TUI falls back to the text command.
 import { RESET_FORMATS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetWhen, type Settings, type StatusLabel } from "./settings.ts";

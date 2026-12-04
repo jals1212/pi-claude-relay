@@ -237,7 +237,7 @@ export const usageStatusStateLine = (on: boolean) => `Claude relay usage in stat
 export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay settings | notify [warning|limit] [on|off] | stats | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
@@ -305,7 +305,7 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const parts = prefix.split(/\s+/);
 	const last = parts.pop() ?? "";
 	const head = parts.join(" ");
-	const options = parts.length === 0 ? ["settings", "notify", "stats", "timing", "status", "reset", "label", "keepalive"]
+	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive"]
 		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
 		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "when" ? [...RESET_WHENS]

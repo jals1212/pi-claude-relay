@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 0.7.0
+
+### Changed
+
+- `/claude-relay` with no arguments now shows the stats (the same full text as `/claude-relay stats`, in every mode) instead of opening the settings menu; the menu opens with `/claude-relay settings`, as `/compactor` and `/compactor settings` do. `stats` is now the first argument completion and the first item of the usage line, marked `stats (default)`.
+
 ## 0.6.0
 
 ### Added
