@@ -66,7 +66,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 - **Cache keepalive** (see [Cache keepalive](#cache-keepalive); its description shows the ping interval and idle limit),
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
-`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
+`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
 
 ### Settings file
 
@@ -77,7 +77,8 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
   "notify": { "warning": true, "limit": true },
   "status": { "usage": true, "resetWhen": "always", "resetFormat": "full", "label": "claude" },
   "timing": false,
-  "keepalive": { "enabled": false, "intervalMinutes": 55, "maxIdleMinutes": 180 }
+  "keepalive": { "enabled": false, "intervalMinutes": 55, "maxIdleMinutes": 180 },
+  "hooks": { "quotaLimit": [] }
 }
 ```
 
@@ -93,8 +94,9 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
 | `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 59, since the cache lives one hour; anything else means the default) |
 | `keepalive.maxIdleMinutes` | `180` | file only | Idle minutes after which the pings stop until your next message (a number from 1 to 1440; anything else means the default) |
+| `hooks.quotaLimit` | `[]` | file only | Pi commands to run when a usage limit is reached (see [Hooks](#hooks)); `/claude-relay hooks` lists them |
 
-The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts.
+The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts (`hooks` too: edit it, then restart Pi or `/reload`).
 
 ### Notifications
 
@@ -167,6 +169,37 @@ Anthropic keeps a prompt cache entry for one hour. If you leave a Pi session idl
 - **What it costs.** Each ping is a real request: it reads the cached prefix (the cheap cache-read rate), writes a few new tokens, and counts against your subscription's usage limits or your API bill, without you asking for it. It pays off when the cache would otherwise expire between messages; it is wasted if you never come back. That is why it is off by default and capped at 3 h idle. `/claude-relay stats` shows the pings and the cache they read and wrote so you can judge it.
 - **Quota.** While the last rate-limit information of the session says the limit is reached and its reset time has not passed, pings are skipped (a ping cannot help there) and tried again at the next interval.
 - **Failures** (the fork does not start or its line cannot be written, exits, errors, or has no answer within 60 s) are counted as failed pings and never shown to you; the next interval tries again. A ping cut off because you sent a real request meanwhile counts as failed too, with reason `interrupted`; your request never waits for it.
+
+### Hooks
+
+Hooks run a Pi command when a Claude usage limit is reached, for example to schedule a [pi-mox](https://github.com/jals1212/pi-mox) cue for the time the quota refreshes. They are **off by default** (no hooks) and have no menu item or switch command: add them to the settings file by hand.
+
+```json
+{
+  "hooks": {
+    "quotaLimit": [
+      { "window": "5h", "run": "/mox {resetTime} continue with the task" }
+    ]
+  }
+}
+```
+
+- **Entries.** `run` is a Pi command and must start with `/`; the relay sends it as if you had typed it. `window` is optional: `5h`, `7d`, or omitted for both. An entry with another `run` or `window` is ignored, and `/claude-relay hooks` counts the ignored ones.
+- **Variables** in `run`: `{resetTime}` (the reset as local `HH:MM`, rounded up to the minute), `{resetIn}` (time until the reset in the relative grammar of `/mox`, such as `+2h6m`, at least `+1m`), `{window}` (`5h` or `7d`) and `{resetIso}` (ISO 8601, UTC). Any other `{…}` stays as written.
+- **When.** Only when a limit is reached (Claude's `rejected` state), not at the approaching-limit warning. If both windows are exhausted at once, the reset is the latest one (the window that actually blocks you), `{window}` is that window, and the hooks run once; a hook with `window` runs if that window is among the exhausted ones. Each reset fires once: the same reset is not repeated in this Pi process.
+- **Run time.** The commands run when the Pi run settles (`agent_settled`, Pi idle), not at the response that hit the limit: a command sent while Pi is streaming would reach the model as plain text instead of running.
+- **Failures.** Hooks only observe; one that fails never breaks a turn or the footer. It shows the warning `Claude relay hook failed (quotaLimit: <command>): <error>`.
+- **Event.** For other extensions, the relay also emits `claude-relay:quota` on `pi.events`, once per reset, even with no hooks configured (also when the run settles). Payload: `event` (`"quotaLimit"`), `window` (the blocking window), `windows` (every exhausted window), `resetsAt` (epoch seconds), `resetTime`, `resetIn` and `resetIso`.
+- **Reload.** The hooks are read when Pi starts: after editing the file, restart Pi or `/reload`.
+
+```
+/claude-relay hooks          # list the configured hooks
+/claude-relay hooks test     # show what each would run; nothing is run
+```
+
+`hooks test` fills the variables with the last reset time seen for the hook's window (a hook without `window` uses `5h`), or with a sample 5 hours (`5h`) or 7 days (`7d`) from now when none is known.
+
+Two caveats. For the `7d` window prefer `{resetIn}`: `/mox HH:MM` means today or tomorrow, and a 7-day reset can be days away. And pi-mox cues live only while Pi runs: a cue is lost if you close Pi before it fires.
 
 ### Stats
 

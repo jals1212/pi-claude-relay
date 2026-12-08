@@ -153,7 +153,7 @@ test("a later successful save of one switch does not undo an unsaved change of a
 }));
 
 test("completions offer timing and its on/off", () => {
-	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive"]);
+	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]);
 	assert.deepEqual(relayArgumentCompletions("ti")?.map((i) => i.value), ["timing"]);
 	assert.deepEqual(relayArgumentCompletions("se")?.map((i) => i.value), ["settings"]);
 	assert.equal(relayArgumentCompletions("settings "), null);
@@ -433,4 +433,27 @@ test("completions offer keepalive and its on/off", () => {
 	assert.deepEqual(relayArgumentCompletions("keep")?.map((i) => i.value), ["keepalive"]);
 	assert.deepEqual(relayArgumentCompletions("keepalive ")?.map((i) => i.value), ["keepalive on", "keepalive off"]);
 	assert.equal(relayArgumentCompletions("keepalive on "), null);
+});
+
+test("hooks: read from the file (opt-in, empty by default); runRelayCommand lists them and dry-runs them; bad arguments show the usage", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	assert.deepEqual(createSettings(file).hooks(), { quotaLimit: [], ignored: 0 });
+	writeFileSync(file, JSON.stringify({ hooks: { quotaLimit: [{ window: "5h", run: "/mox {resetTime} continúa" }, { run: "echo no" }] } }));
+	const s = createSettings(file);
+	assert.deepEqual(s.hooks(), { quotaLimit: [{ window: "5h", run: "/mox {resetTime} continúa" }], ignored: 1 });
+	const notes: [string, string | undefined][] = [];
+	const ui = { notify: (m: string, t?: string) => notes.push([m, t]) };
+	const hooks = { list: () => "LIST", test: () => "TEST" };
+	const run = (args: string) => runRelayCommand(args, s, ui, undefined, undefined, undefined, hooks);
+	run("hooks");
+	run("HOOKS Test");
+	assert.deepEqual(notes.splice(0), [["LIST", "info"], ["TEST", "info"]]);
+	for (const bad of ["hooks run", "hooks test now"]) { run(bad); assert.deepEqual(notes.splice(0), [[COMMAND_USAGE, "warning"]], bad); }
+	assert.match(COMMAND_USAGE, /hooks \[test\]/);
+}));
+
+test("completions offer hooks and its test", () => {
+	assert.deepEqual(relayArgumentCompletions("ho")?.map((i) => i.value), ["hooks"]);
+	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test"]);
+	assert.equal(relayArgumentCompletions("hooks test "), null);
 });

@@ -6,6 +6,7 @@ import { createRelayProvider, type PiAiFns, type TurnReport } from "./provider.t
 import { createSession, type RelaySession, type SessionDeps, type TurnInfo } from "./session.ts";
 import { createMcpHost } from "./mcp-host.ts";
 import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts, sweepStaleLaunchDirs } from "./claude-process.ts";
+import { createHooks } from "./hooks.ts";
 import { createRateLimitHandler, STATUS_ID } from "./rate-limit.ts";
 import { paint, themeOf, type Segment } from "./footer-color.ts";
 import { createHash } from "node:crypto";
@@ -105,12 +106,22 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	let lastLogin: Segment[] | undefined;
 	const showLogin = (ctx: any) => { lastLogin = showLoginStatus(ctx, lastLogin); };
 	const rateLimit = createRateLimitHandler({ notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
-	pi.on("after_provider_response", rateLimit as any);
+	// Hooks (`hooks.quotaLimit`): an exhausted quota is remembered from the response headers and its Pi commands run once Pi is idle.
+	const hooks = createHooks({
+		hooks: () => settings.hooks(),
+		send: (text) => (pi as any).sendUserMessage(text, { expandPromptTemplates: true }),
+		emit: (name, data) => (pi as any).events?.emit?.(name, data),
+	});
+	pi.on("after_provider_response", ((event: any, ctx: any) => {
+		rateLimit(event, ctx);
+		try { hooks.observe(event?.headers); } catch { /* hooks must never break a turn */ }
+	}) as any);
+	pi.on("agent_settled" as any, ((_event: any, ctx: any) => { try { hooks.settled(ctx); } catch { /* ignore */ } }) as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]]",
+		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
-			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any));
+			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks);
 			const word = args.trim().toLowerCase();
 			// No arguments: the stats, exactly as `/claude-relay stats`.
 			if (word === "") return run("stats");

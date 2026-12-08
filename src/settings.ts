@@ -5,6 +5,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, 
 import { basename, dirname, join } from "node:path";
 import { statsText, type Stats } from "./stats.ts";
 import { timingStateText, type Timing } from "./timing.ts";
+import { toHooks, type HookSettings } from "./hooks.ts";
 
 export interface NotifySettings {
 	/** Pop-up for the approaching-limit warning ("Claude usage warning…"). */
@@ -132,6 +133,8 @@ export interface Settings {
 	statusLabel(): StatusLabel;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setStatusLabel(label: StatusLabel): boolean;
+	/** The configured hooks (`hooks.quotaLimit`; a copy, empty by default). Read once at load: edited by hand, applied after a restart or `/reload`. */
+	hooks(): HookSettings;
 }
 
 /** Temp file in the same directory (0600), then rename: readers never see a half-written file. */
@@ -156,6 +159,7 @@ export function createSettings(file: string): Settings {
 	let resetWhen = toResetWhen(loaded);
 	let resetFormat = toResetFormat(loaded);
 	let statusLabel = toStatusLabel(loaded);
+	const hooks = toHooks(loaded);
 	/**
 	 * Re-reads the file (another Pi process may have changed another switch) and writes `change(raw)` over it, keeping every other key.
 	 * `sync` takes the saved values back only for the setting being changed: another setting whose own save failed keeps its in-memory value.
@@ -229,6 +233,7 @@ export function createSettings(file: string): Settings {
 				(merged) => { statusLabel = toStatusLabel(merged); },
 			);
 		},
+		hooks: () => ({ quotaLimit: hooks.quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored }),
 	};
 }
 
@@ -237,12 +242,12 @@ export const usageStatusStateLine = (on: boolean) => `Claude relay usage in stat
 export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
 /** Handler for `/claude-relay <args>`. */
-export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi | undefined, stats?: Pick<Stats, "summary">, timing?: Pick<Timing, "file" | "summary">, onUsageStatus?: () => void): void {
+export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi | undefined, stats?: Pick<Stats, "summary">, timing?: Pick<Timing, "file" | "summary">, onUsageStatus?: () => void, hooks?: { list(): string; test(): string }): void {
 	// `onUsageStatus` repaints the footer; it runs after any footer setting (`status`, `reset`, `label`) changed.
 	const say = (message: string, type: "info" | "warning") => { try { ui?.notify?.(message, type); } catch { /* UI problems never break a command */ } };
 	const [cmd, kind, value, ...rest] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -292,6 +297,10 @@ export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi |
 		if (!saved) say("Could not save the setting; it applies until Pi restarts.", "warning");
 		return;
 	}
+	if (cmd === "hooks") {
+		if (!hooks || value !== undefined || (kind !== undefined && kind !== "test")) return say(COMMAND_USAGE, "warning");
+		return say(kind === "test" ? hooks.test() : hooks.list(), "info");
+	}
 	if (cmd !== "notify") return say(COMMAND_USAGE, "warning");
 	if (kind === undefined) return say(notifyStateLine(settings.notify()), "info");
 	if ((kind !== "warning" && kind !== "limit") || (value !== "on" && value !== "off") || rest.length) return say(COMMAND_USAGE, "warning");
@@ -305,7 +314,8 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const parts = prefix.split(/\s+/);
 	const last = parts.pop() ?? "";
 	const head = parts.join(" ");
-	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive"]
+	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]
+		: parts.length === 1 && parts[0] === "hooks" ? ["test"]
 		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
 		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "when" ? [...RESET_WHENS]

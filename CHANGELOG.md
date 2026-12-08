@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Hooks on relay events, opt-in (none by default): `"hooks": { "quotaLimit": [ { "window": "5h", "run": "/mox {resetTime} continue with the task" } ] }` in `claude-relay-settings.json` runs a Pi command once per reset when a usage limit is reached (not at the warning), when the Pi run settles. `window` (`5h` or `7d`) is optional; `run` must start with `/` and can use `{resetTime}`, `{resetIn}`, `{window}` and `{resetIso}`. The relay also emits `claude-relay:quota` on `pi.events` for other extensions.
+- `/claude-relay hooks` lists the configured hooks and `/claude-relay hooks test` shows what each would run, without running anything. See the README's **Hooks** section.
+
 ## 0.7.0
 
 ### Changed

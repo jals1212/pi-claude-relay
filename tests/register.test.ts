@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off]";
+const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -149,7 +149,7 @@ test("registers the claude-relay command with a description and argument complet
 		assert.equal(typeof cmd.handler, "function");
 		assert.equal(typeof cmd.description, "string");
 		const labels = (items: any) => (items ?? []).map((i: any) => i.value);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("status ")), ["status on", "status off"]);
 		assert.match(cmd.description, /status/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
@@ -807,4 +807,59 @@ test("keepalive ping reports reach the same stats object /claude-relay stats sho
 		await f.commands["claude-relay"].handler("stats", { ui: { notify: (m: string) => notes.push(m) } });
 		assert.match(notes.join("\n"), /cache keepalive pings: 1 sent · 0 skipped · 0 failed · read 90 · written 4 tokens/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+function hooksSetup(settings: unknown) {
+	const dir = mkdtempSync(join(tmpdir(), "relay-hooks-"));
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify(settings));
+	const f = fakePi();
+	const sent: any[] = [], emitted: any[] = [];
+	f.pi.sendUserMessage = (...a: any[]) => { sent.push(a); };
+	f.pi.events = { emit: (...a: any[]) => emitted.push(a), on() {} };
+	registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: file });
+	const notes: any[] = [], status: any[] = [];
+	const ctx = { ui: { notify: (...a: any[]) => notes.push(a), setStatus: (...a: any[]) => status.push(a) } };
+	return { ...f, sent, emitted, notes, status, ctx, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const limit5h = (resetSec: number) => ({ status: 429, headers: {
+	"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(resetSec), "anthropic-ratelimit-unified-representative-claim": "five_hour",
+	"anthropic-ratelimit-unified-5h-status": "rejected", "anthropic-ratelimit-unified-5h-reset": String(resetSec), "anthropic-ratelimit-unified-5h-utilization": "1",
+} });
+
+test("quotaLimit hooks: the Pi command runs as a command when the run settles, the footer and pop-up still show, pi.events gets the event", () => {
+	const s = hooksSetup({ hooks: { quotaLimit: [{ window: "5h", run: "/mox {resetIn} continúa" }] } });
+	try {
+		const reset = Math.floor(Date.now() / 1000) + 2 * 3600 + 30;
+		s.handlers.after_provider_response(limit5h(reset), s.ctx);
+		assert.deepEqual(s.sent, [], "nothing is sent while the run is streaming");
+		assert.match(s.status.at(-1)[1], /^Claude limit reached/);
+		assert.equal(s.notes.length, 1);
+		assert.equal(typeof s.handlers.agent_settled, "function");
+		s.handlers.agent_settled({ aborted: false }, s.ctx);
+		assert.deepEqual(s.sent, [["/mox +2h1m continúa", { expandPromptTemplates: true }]]);
+		assert.equal(s.emitted.length, 1);
+		assert.equal(s.emitted[0][0], "claude-relay:quota");
+		assert.equal(s.emitted[0][1].resetsAt, reset);
+		s.handlers.after_provider_response(limit5h(reset), s.ctx);
+		s.handlers.agent_settled({ aborted: false }, s.ctx);
+		assert.equal(s.sent.length, 1, "once per reset");
+	} finally { s.done(); }
+});
+
+test("quotaLimit hooks: none configured sends nothing; /claude-relay hooks lists and dry-runs them", async () => {
+	const none = hooksSetup({});
+	try {
+		none.handlers.after_provider_response(limit5h(Math.floor(Date.now() / 1000) + 3600), none.ctx);
+		none.handlers.agent_settled({}, none.ctx);
+		assert.deepEqual(none.sent, []);
+	} finally { none.done(); }
+	const s = hooksSetup({ hooks: { quotaLimit: [{ window: "5h", run: "/mox {resetIn} continúa" }] } });
+	try {
+		await s.commands["claude-relay"].handler("hooks", s.ctx);
+		await s.commands["claude-relay"].handler("hooks test", s.ctx);
+		assert.deepEqual(s.notes, [["Claude relay hooks:\nquotaLimit (5h): /mox {resetIn} continúa", "info"], ["Claude relay hooks test (dry run, nothing is run):\nquotaLimit (5h): /mox +5h continúa", "info"]]);
+		assert.deepEqual(s.sent, []);
+		assert.match(s.commands["claude-relay"].description, /hooks \[test\]/);
+	} finally { s.done(); }
 });
