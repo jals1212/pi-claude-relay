@@ -493,3 +493,33 @@ test("setHooks creates the file when missing; a symlinked file is refused (false
 	assert.deepEqual(l.hooks().quotaLimit, [{ run: "/y" }]);
 	assert.equal(readFileSync(target, "utf8"), "{}");
 }));
+
+test("setHooks with an update function applies it to the hooks in the file at save time (hand additions survive); undefined changes nothing; in-memory equals what was written", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ timing: true, hooks: { other: 1, quotaLimit: [{ run: "/a" }, { run: "echo no" }] } }));
+	const s = createSettings(file);
+	// a valid hook added by hand after load
+	writeFileSync(file, JSON.stringify({ timing: true, hooks: { other: 1, quotaLimit: [{ run: "/a" }, { window: "7d", run: "/hand" }, { run: "echo no" }] } }));
+	let seen: unknown;
+	assert.equal(s.setHooks((current) => { seen = current; return [...current, { run: "/b" }]; }), true);
+	assert.deepEqual(seen, [{ run: "/a" }, { window: "7d", run: "/hand" }]);
+	const expected = [{ run: "/a" }, { window: "7d", run: "/hand" }, { run: "/b" }];
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { timing: true, hooks: { other: 1, quotaLimit: [...expected, { run: "echo no" }] } });
+	assert.deepEqual(s.hooks(), { quotaLimit: expected, ignored: 1 });
+	// undefined: nothing written, nothing changed, false
+	const before = readFileSync(file, "utf8");
+	assert.equal(s.setHooks(() => undefined), false);
+	assert.equal(readFileSync(file, "utf8"), before);
+	assert.deepEqual(s.hooks().quotaLimit, expected);
+}));
+
+test("setHooks with an update function on a symlinked file: refused (false) and the update applies in memory until restart", () => inTmp((dir) => {
+	const target = join(dir, "t.json");
+	writeFileSync(target, JSON.stringify({ hooks: { quotaLimit: [{ run: "/a" }] } }));
+	const link = join(dir, "l.json");
+	symlinkSync(target, link);
+	const l = createSettings(link);
+	assert.equal(l.setHooks((current) => [...current, { run: "/y" }]), false);
+	assert.deepEqual(l.hooks().quotaLimit, [{ run: "/a" }, { run: "/y" }]);
+	assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { hooks: { quotaLimit: [{ run: "/a" }] } });
+}));

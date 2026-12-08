@@ -6,7 +6,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- Hooks editor: `/claude-relay hooks edit`, and a **Hooks** item in `/claude-relay settings`, edit the quota-limit hooks from the TUI. Pick the event (shown with its variables), pick a hook or add one, edit its line in Pi's editor (prefilled; the title lists `{resetTime}`, `{resetIn}`, `{window}` and `{resetIso}` with examples), change its window or delete it. A save is written to `claude-relay-settings.json` (other keys are kept), applies at once with no restart, and shows what the hook would run. An invalid line warns and changes nothing; a cancelled dialog changes nothing; without Pi's dialogs the command says to edit `hooks.quotaLimit` in the file by hand. See the README's **Hooks** section.
+- Hooks editor: `/claude-relay hooks edit`, and a **Hooks** item in `/claude-relay settings`, edit the quota-limit hooks from the TUI. Pick the event (shown with its variables), pick a hook or add one, edit its line in Pi's editor (prefilled; the title lists `{resetTime}`, `{resetIn}`, `{window}` and `{resetIso}` with examples), change its window or delete it. A save is written to `claude-relay-settings.json` (other keys are kept), applies at once with no restart, and shows what the hook would run. A save is applied to the hooks the file has at that moment, so a hook added to the file by hand (or by another Pi process) since Pi started is never dropped; editing or deleting a hook that is no longer in the file warns and changes nothing. An invalid line warns and changes nothing; a cancelled dialog changes nothing; without Pi's dialogs the command says to edit `hooks.quotaLimit` in the file by hand. See the README's **Hooks** section.
+
+### Changed
+
+- `/claude-relay hooks test` (and the editor's "saved" message) show a hook without `window` for both windows, as two lines (`quotaLimit (5h): …` and `quotaLimit (7d): …`), because it fires at both limits; before, only the `5h` line was shown.
 
 ## 0.8.0
 

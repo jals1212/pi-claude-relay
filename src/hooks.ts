@@ -96,13 +96,14 @@ export function createHooks(opts: {
 	let lastFired: string | undefined;
 	let lastHeaders: Record<string, string> = {};
 	const signature = (l: QuotaLimit) => `${l.windows.join(",")}|${l.resetsAt}`;
-	const preview = (h: QuotaHook): string => {
+	const previewWindow = (h: QuotaHook, window: QuotaWindow): string => {
 		const t = now();
-		const window = h.window ?? "5h";
 		const seen = Number(lastHeaders[H + `${window}-reset`]);
 		const resetsAt = Number.isFinite(seen) && seen * 1000 > t ? seen : (t + SAMPLE_MS[window]) / 1000;
 		return `quotaLimit (${window}): ${expandHook(h.run, quotaVars({ window, windows: [window], resetsAt }, t))}`;
 	};
+	/** One line per window the hook fires for: a hook without `window` fires at both limits, so it previews both. */
+	const preview = (h: QuotaHook): string => (h.window ? [h.window] : WINDOWS).map((w) => previewWindow(h, w)).join("\n");
 
 	return {
 		/** `after_provider_response` headers: remembers an exhausted quota until the run settles; any other status clears it. */
@@ -136,7 +137,7 @@ export function createHooks(opts: {
 				...(ignored ? [`${ignored} invalid quotaLimit ${ignored === 1 ? "entry" : "entries"} ignored (run must be a Pi command starting with /, window 5h or 7d)`] : []),
 			].join("\n");
 		},
-		/** The dry-run line of one hook: its command with the last reset seen for its window (or a sample one); nothing runs. */
+		/** The dry-run lines of one hook (one per window it fires for): its command with the last reset seen for that window (or a sample one); nothing runs. */
 		preview,
 		/** `/claude-relay hooks test`: what each hook would run; nothing runs. */
 		test(): string {

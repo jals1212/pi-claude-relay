@@ -135,8 +135,13 @@ export interface Settings {
 	setStatusLabel(label: StatusLabel): boolean;
 	/** The configured hooks (`hooks.quotaLimit`; a copy, empty by default). Read on every settle; a hand edit of the file applies after a restart or `/reload`. */
 	hooks(): HookSettings;
-	/** Replaces `hooks.quotaLimit` (the hooks editor): the in-memory hooks change at once, so they apply without a restart. Every other key, other keys inside `hooks` and entries that were not valid hooks are kept in the file. Persists; returns false when the file could not be written. */
-	setHooks(quotaLimit: QuotaHook[]): boolean;
+	/**
+	 * Changes `hooks.quotaLimit` (the hooks editor). A function is applied to the valid hooks the file has at save time (re-read then, so a hook added by hand
+	 * or by another Pi process since load is kept); returning undefined changes nothing and returns false. An array replaces them. The in-memory hooks become
+	 * what was written, so they apply without a restart. Every other key, other keys inside `hooks` and entries that were not valid hooks are kept in the
+	 * file. Persists; returns false when nothing was written (the in-memory hooks still change, until restart, when only the file could not be written).
+	 */
+	setHooks(update: QuotaHook[] | ((current: QuotaHook[]) => QuotaHook[] | undefined)): boolean;
 }
 
 /** Temp file in the same directory (0600), then rename: readers never see a half-written file. */
@@ -164,15 +169,16 @@ export function createSettings(file: string): Settings {
 	let hooks = toHooks(loaded);
 	/**
 	 * Re-reads the file (another Pi process may have changed another switch) and writes `change(raw)` over it, keeping every other key.
-	 * `sync` takes the saved values back only for the setting being changed: another setting whose own save failed keeps its in-memory value.
+	 * `change` returning undefined writes nothing (false). `sync` takes the saved values back only for the setting being changed: another setting whose own save failed keeps its in-memory value.
 	 */
-	function persist(change: (raw: Record<string, unknown>) => Record<string, unknown>, sync: (merged: Record<string, unknown>) => void): boolean {
+	function persist(change: (raw: Record<string, unknown>) => Record<string, unknown> | undefined, sync: (merged: Record<string, unknown>) => void): boolean {
 		try {
 			mkdirSync(dirname(file), { recursive: true });
 			let isLink = false;
 			try { isLink = lstatSync(file).isSymbolicLink(); } catch { /* missing file: fine */ }
 			if (isLink) return false; // never write through (or replace) a symlinked settings file
 			const merged = change(readRaw(file));
+			if (!merged) return false;
 			writeAtomic(file, JSON.stringify(merged, null, 2) + "\n");
 			sync(merged);
 			return true;
@@ -236,17 +242,26 @@ export function createSettings(file: string): Settings {
 			);
 		},
 		hooks: () => ({ quotaLimit: hooks.quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored }),
-		setHooks(quotaLimit) {
-			hooks = { quotaLimit: quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored };
-			return persist(
+		setHooks(update) {
+			const apply = (current: QuotaHook[]) => (typeof update === "function" ? update(current.map((h) => ({ ...h }))) : update)?.map((h) => ({ ...h }));
+			let aborted = false;
+			const saved = persist(
 				(raw) => {
 					const h = isObj(raw.hooks) ? raw.hooks : {};
+					const next = apply(toHooks(raw).quotaLimit);
+					if (!next) { aborted = true; return undefined; }
 					// Entries the relay ignores (not a Pi command, bad window) are not the editor's to drop: they stay after the valid ones.
 					const invalid = (Array.isArray(h.quotaLimit) ? h.quotaLimit : []).filter((item) => toHooks({ hooks: { quotaLimit: [item] } }).quotaLimit.length === 0);
-					return { ...raw, hooks: { ...h, quotaLimit: [...quotaLimit.map((x) => ({ ...x })), ...invalid] } };
+					return { ...raw, hooks: { ...h, quotaLimit: [...next, ...invalid] } };
 				},
 				(merged) => { hooks = toHooks(merged); },
 			);
+			// The file could not be written (symlink, no permission): the change applies to the hooks in memory until restart.
+			if (!saved && !aborted) {
+				const next = apply(hooks.quotaLimit);
+				if (next) hooks = { quotaLimit: next, ignored: hooks.ignored };
+			}
+			return saved;
 		},
 	};
 }

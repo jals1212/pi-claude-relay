@@ -207,6 +207,19 @@ test("test: a dry run with the last reset seen per window, or a sample reset; no
 test("preview: the dry-run line of one hook, the same text hooks test shows for it", () => {
 	const h = createHooks({ hooks: () => hooks({ window: "7d", run: "/mox {resetIn} {window}" }, { run: "/mox {resetTime}" }), send: () => {}, now: () => NOW });
 	assert.equal(h.preview({ window: "7d", run: "/mox {resetIn} {window}" }), "quotaLimit (7d): /mox +168h 7d");
-	assert.equal(h.preview({ run: "/mox {resetTime}" }), "quotaLimit (5h): /mox 13:24");
-	assert.deepEqual(h.test().split("\n").slice(1), ["quotaLimit (7d): /mox +168h 7d", "quotaLimit (5h): /mox 13:24"]);
+	assert.equal(h.preview({ run: "/mox {resetTime}" }), "quotaLimit (5h): /mox 13:24\nquotaLimit (7d): /mox 08:24");
+	assert.deepEqual(h.test().split("\n").slice(1), ["quotaLimit (7d): /mox +168h 7d", "quotaLimit (5h): /mox 13:24", "quotaLimit (7d): /mox 08:24"]);
+});
+
+test("a hook without window previews both windows, each with its own last seen reset or sample; a hook with a window previews only it", () => {
+	const s = setup(hooks({ run: "/mox {resetTime} {window}" }, { window: "5h", run: "/five" }));
+	assert.equal(s.h.test(), [
+		"Claude relay hooks test (dry run, nothing is run):",
+		"quotaLimit (5h): /mox 13:24 5h",
+		"quotaLimit (7d): /mox 08:24 7d",
+		"quotaLimit (5h): /five",
+	].join("\n"));
+	s.h.observe(headers({ status: "allowed", unifiedWindows: { five_hour: { resetsAt: at(10, 30), status: "allowed" }, seven_day: { resetsAt: at(20, 15), status: "allowed" } } }));
+	assert.equal(s.h.preview({ run: "/mox {resetTime} {window}" }), "quotaLimit (5h): /mox 10:30 5h\nquotaLimit (7d): /mox 20:15 7d");
+	assert.equal(s.h.preview({ window: "7d", run: "/mox {resetTime}" }), "quotaLimit (7d): /mox 20:15");
 });

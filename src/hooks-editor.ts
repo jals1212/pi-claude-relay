@@ -1,6 +1,7 @@
 // The hooks editor (`/claude-relay hooks edit` and the "Hooks" item of the settings menu): pick an event, pick or add one of its hooks,
 // edit its line in Pi's editor and choose its window, all with Pi's own dialogs (`ctx.ui.select`, `ctx.ui.editor`). Every dialog can be
-// cancelled and then nothing changes. A save goes through `Settings.setHooks` (persisted, applied at once) and shows what the hook would run.
+// cancelled and then nothing changes. A save goes through `Settings.setHooks` (persisted, applied at once) and shows what the hook would run. A change is an update of the hooks the file has at save
+// time, the hook it targets found by its value (window and line), so hooks added to the file since it was loaded are kept.
 import type { QuotaHook, QuotaWindow } from "./hooks.ts";
 import type { Settings } from "./settings.ts";
 
@@ -10,7 +11,8 @@ export interface HookEvent {
 	/** Shown after the event name when choosing it. */
 	variables: { name: string; example: string }[];
 	get(settings: Pick<Settings, "hooks">): QuotaHook[];
-	set(settings: Pick<Settings, "setHooks">, hooks: QuotaHook[]): boolean;
+	/** Applies `update` to the hooks of the event as the file has them at save time; `update` returning undefined changes nothing. */
+	update(settings: Pick<Settings, "setHooks">, update: (current: QuotaHook[]) => QuotaHook[] | undefined): boolean;
 }
 export const HOOK_EVENTS: readonly HookEvent[] = [
 	{
@@ -22,7 +24,7 @@ export const HOOK_EVENTS: readonly HookEvent[] = [
 			{ name: "{resetIso}", example: "2027-01-15T14:00:00.000Z" },
 		],
 		get: (settings) => settings.hooks().quotaLimit,
-		set: (settings, hooks) => settings.setHooks(hooks),
+		update: (settings, update) => settings.setHooks(update),
 	},
 ];
 
@@ -51,8 +53,12 @@ const ACTIONS = ["Edit line", "Change window", "Delete hook"] as const;
 const BOTH = "both (5h and 7d)";
 const NEW_LINE = "/mox {resetIn} ";
 const SAVE_FAILED = "Could not save the setting; it applies until Pi restarts.";
+const VANISHED = (file: string) => `That hook is no longer in ${file} (it was changed or removed meanwhile). Nothing changed.`;
 const INVALID = "Invalid hook line: it must be a Pi command starting with / followed by something (for example /mox {resetIn} continue). Nothing changed.";
 
+const sameHook = (a: QuotaHook, b: QuotaHook) => a.window === b.window && a.run === b.run;
+/** Where `hook` is in `current`: at `hint` when it still is there, else its first occurrence; -1 when it is gone. */
+const locate = (current: QuotaHook[], hook: QuotaHook, hint: number) => (current[hint] && sameHook(current[hint], hook) ? hint : current.findIndex((h) => sameHook(h, hook)));
 const windowText = (hook: QuotaHook) => hook.window ?? "both";
 const hookText = (hook: QuotaHook) => `${windowText(hook)} · ${hook.run}`;
 const eventText = (e: HookEvent) => `${e.name}: ${e.variables.map((v) => v.name).join(" ")}`;
@@ -72,9 +78,11 @@ export async function editHooks(ctx: HooksEditorCtx | undefined, d: HooksEditorD
 		const hooks = event.get(d.settings);
 		const picked = await choose(ui, `${event.name} hooks: choose one to change, or add a new one`, [...hooks, ADD as const], (h, i) => (h === ADD ? ADD : `${i + 1}. ${hookText(h)}`));
 		if (!picked) return;
-		const save = (next: QuotaHook[], saved?: QuotaHook) => {
-			const ok = event.set(d.settings, next);
-			if (!ok) return say(SAVE_FAILED, "warning");
+		/** Applies `update` to the hooks in the file; undefined from it means the target hook vanished from the file. */
+		const save = (update: (current: QuotaHook[]) => QuotaHook[] | undefined, saved?: QuotaHook) => {
+			let vanished = false;
+			const ok = event.update(d.settings, (current) => { const next = update(current); vanished = !next; return next; });
+			if (!ok) return say(vanished ? VANISHED(d.file) : SAVE_FAILED, "warning");
 			say(saved ? `Claude relay hook saved. Dry run (nothing is run): ${d.preview(saved)}` : `Claude relay hook deleted: ${event.name} (${windowText(picked as QuotaHook)}): ${(picked as QuotaHook).run}`, "info");
 		};
 		if (picked === ADD) {
@@ -83,14 +91,20 @@ export async function editHooks(ctx: HooksEditorCtx | undefined, d: HooksEditorD
 			const window = await askWindow(ui, `${event.name} hook window: when does it run?`);
 			if (window === undefined) return;
 			const hook: QuotaHook = window === "both" ? { run } : { window, run };
-			return save([...hooks, hook], hook);
+			return save((current) => [...current, hook], hook);
 		}
 		const hook = picked as QuotaHook;
 		const index = hooks.indexOf(hook);
 		const action = await choose(ui, `${event.name} hook ${index + 1}: ${hookText(hook)}`, ACTIONS, (a) => a);
 		if (!action) return;
-		const replace = (changed: QuotaHook) => hooks.map((h, i) => (i === index ? changed : h));
-		if (action === "Delete hook") return save(hooks.filter((_h, i) => i !== index));
+		const replace = (changed: QuotaHook) => (current: QuotaHook[]) => {
+			const at = locate(current, hook, index);
+			return at < 0 ? undefined : current.map((h, i) => (i === at ? changed : h));
+		};
+		if (action === "Delete hook") return save((current) => {
+			const at = locate(current, hook, index);
+			return at < 0 ? undefined : current.filter((_h, i) => i !== at);
+		});
 		if (action === "Edit line") {
 			const run = await askLine(ui, event, hook.run, say);
 			if (run === undefined) return;

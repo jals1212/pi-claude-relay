@@ -78,7 +78,7 @@ test("add a hook for both windows saves no window key; existing hooks are listed
 		await r.run();
 		assert.deepEqual(r.calls[1].options, ["1. 7d · /mox {resetIn} semana", "+ Add hook"]);
 		assert.deepEqual(r.onDisk().hooks.quotaLimit, [{ window: "7d", run: "/mox {resetIn} semana" }, { run: "/mox {resetIn} ya" }]);
-		assert.match(r.notes[0][0], /quotaLimit \(5h\): \/mox \+5h ya$/);
+		assert.equal(r.notes[0][0], "Claude relay hook saved. Dry run (nothing is run): quotaLimit (5h): /mox +5h ya\nquotaLimit (7d): /mox +168h ya");
 	} finally { r.done(); }
 });
 
@@ -214,4 +214,75 @@ test("without dialogs (text mode) the editor warns how to edit the file by hand 
 		await editHooks({ ui: r.ui, hasUI: false }, { settings: r.settings, preview: () => "", file: r.file });
 		assert.equal(r.notes.length, 4);
 	} finally { r.done(); }
+});
+
+/** Like `r.run()`, but `change` runs just before the `at`th dialog (1-based) answers: the file changes while the editor is open. */
+function runWithFileChange(r: ReturnType<typeof rig>, at: number, change: () => void) {
+	let n = 0;
+	const hit = () => { if (++n === at) change(); };
+	const ui = { ...r.ui, select: async (t: string, o: string[]) => { hit(); return r.ui.select(t, o); }, editor: async (t: string, p?: string) => { hit(); return r.ui.editor(t, p); } };
+	const hooks = createHooks({ hooks: () => r.settings.hooks(), send: () => {}, now: () => NOW });
+	return editHooks({ ui }, { settings: r.settings, preview: (h) => hooks.preview(h), file: r.file });
+}
+const writeHooks = (r: ReturnType<typeof rig>, quotaLimit: unknown[], extra: object = {}) => writeFileSync(r.file, JSON.stringify({ ...extra, hooks: { quotaLimit } }));
+
+test("a valid hook added to the file after load survives an add, an edit and a delete made in the editor; memory equals the file", async () => {
+	const initial = { timing: true, hooks: { quotaLimit: [{ run: "/a" }, { run: "/b" }] } };
+	const added = { window: "7d", run: "/by-hand" };
+	// add
+	const add = rig(initial, [EVENT, ADD, { text: "/new" }, { pick: /^both/ }]);
+	try {
+		await runWithFileChange(add, 4, () => writeHooks(add, [{ run: "/a" }, { run: "/b" }, added], { timing: true }));
+		assert.deepEqual(add.onDisk(), { timing: true, hooks: { quotaLimit: [{ run: "/a" }, { run: "/b" }, added, { run: "/new" }] } });
+		assert.deepEqual(add.settings.hooks().quotaLimit, add.onDisk().hooks.quotaLimit);
+	} finally { add.done(); }
+	// edit line of /a
+	const edit = rig(initial, [EVENT, { pick: /^1\./ }, { pick: /^Edit line/ }, { text: "/a2" }]);
+	try {
+		await runWithFileChange(edit, 4, () => writeHooks(edit, [{ run: "/a" }, { run: "/b" }, added], { timing: true }));
+		assert.deepEqual(edit.onDisk(), { timing: true, hooks: { quotaLimit: [{ run: "/a2" }, { run: "/b" }, added] } });
+		assert.deepEqual(edit.settings.hooks().quotaLimit, edit.onDisk().hooks.quotaLimit);
+	} finally { edit.done(); }
+	// change window of /b
+	const win = rig(initial, [EVENT, { pick: /^2\./ }, { pick: /^Change window/ }, { pick: /^5h/ }]);
+	try {
+		await runWithFileChange(win, 4, () => writeHooks(win, [{ run: "/a" }, { run: "/b" }, added], { timing: true }));
+		assert.deepEqual(win.onDisk().hooks.quotaLimit, [{ run: "/a" }, { window: "5h", run: "/b" }, added]);
+	} finally { win.done(); }
+	// delete /a
+	const del = rig(initial, [EVENT, { pick: /^1\./ }, { pick: /^Delete hook/ }]);
+	try {
+		await runWithFileChange(del, 3, () => writeHooks(del, [{ run: "/a" }, { run: "/b" }, added], { timing: true }));
+		assert.deepEqual(del.onDisk(), { timing: true, hooks: { quotaLimit: [{ run: "/b" }, added] } });
+		assert.deepEqual(del.settings.hooks().quotaLimit, del.onDisk().hooks.quotaLimit);
+		assert.deepEqual(del.notes, [["Claude relay hook deleted: quotaLimit (both): /a", "info"]]);
+	} finally { del.done(); }
+});
+
+test("the hook is found by its window and line even when the file's order changed since load", async () => {
+	const r = rig({ hooks: { quotaLimit: [{ run: "/a" }, { window: "5h", run: "/b" }] } }, [EVENT, { pick: /^2\./ }, { pick: /^Delete hook/ }]);
+	try {
+		await runWithFileChange(r, 3, () => writeHooks(r, [{ run: "/new-first" }, { run: "/a" }, { window: "5h", run: "/b" }]));
+		assert.deepEqual(r.onDisk().hooks.quotaLimit, [{ run: "/new-first" }, { run: "/a" }]);
+	} finally { r.done(); }
+});
+
+test("editing, re-windowing or deleting a hook that vanished from the file warns and changes nothing", async () => {
+	const flows: [string, Step[], number][] = [
+		["delete", [EVENT, { pick: /^1\./ }, { pick: /^Delete hook/ }], 3],
+		["edit line", [EVENT, { pick: /^1\./ }, { pick: /^Edit line/ }, { text: "/changed" }], 4],
+		["change window", [EVENT, { pick: /^1\./ }, { pick: /^Change window/ }, { pick: /^7d/ }], 4],
+	];
+	for (const [name, steps, at] of flows) {
+		const r = rig({ keepalive: { enabled: true }, hooks: { quotaLimit: [{ run: "/gone" }] } }, steps);
+		try {
+			await runWithFileChange(r, at, () => writeHooks(r, [{ run: "/other" }], { keepalive: { enabled: true } }));
+			const after = readFileSync(r.file, "utf8");
+			assert.deepEqual(JSON.parse(after), { keepalive: { enabled: true }, hooks: { quotaLimit: [{ run: "/other" }] } }, name);
+			assert.equal(r.notes.length, 1, name);
+			assert.equal(r.notes[0][1], "warning", name);
+			assert.match(r.notes[0][0], /no longer in .*s\.json.*Nothing changed/s, name);
+			assert.deepEqual(r.settings.hooks().quotaLimit, [{ run: "/gone" }], `${name}: memory unchanged`);
+		} finally { r.done(); }
+	}
 });

@@ -199,7 +199,7 @@ Hooks run a Pi command when a Claude usage limit is reached, for example to sche
 /claude-relay hooks edit     # open the hooks editor (see below)
 ```
 
-`hooks test` fills the variables with the last reset time seen for the hook's window (a hook without `window` uses `5h`), or with a sample 5 hours (`5h`) or 7 days (`7d`) from now when none is known.
+`hooks test` fills the variables with the last reset time seen for the hook's window, or with a sample 5 hours (`5h`) or 7 days (`7d`) from now when none is known. A hook without `window` fires at both limits, so it shows two lines, `quotaLimit (5h): …` and `quotaLimit (7d): …`.
 
 #### Hooks editor
 
@@ -210,7 +210,7 @@ Hooks run a Pi command when a Claude usage limit is reached, for example to sche
 3. **Action** (an existing hook): `Edit line`, `Change window` or `Delete hook`.
 4. **Line.** Pi's editor, prefilled with the current line (a new hook starts as `/mox {resetIn} `). Its title shows each variable with an example (`{resetTime}` = `14:00`, `{resetIn}` = `+2h6m`, `{window}` = `5h`, `{resetIso}`) and that the line must start with `/`. A line that does not start with `/`, or is only `/`, shows a warning and changes nothing.
 5. **Window.** `both`, `5h` or `7d` (for a new hook, asked after the line).
-6. **Save.** The change is written to `claude-relay-settings.json` (every other key is kept, and so are entries the relay ignores) and applies at once, with no restart; then the editor shows what the hook would run, as `hooks test` does.
+6. **Save.** The change is applied to the hooks the file has at that moment, so a hook you (or another Pi process) added to `claude-relay-settings.json` since Pi started is kept; the hook you edit or delete is found by its window and line, and if it is no longer in the file the editor warns and changes nothing. It is written to `claude-relay-settings.json` (every other key is kept, and so are entries the relay ignores) and applies at once, with no restart; then the editor shows what the hook would run, as `hooks test` does (two lines for a hook without `window`).
 
 Cancelling any dialog (Esc), or leaving the editor empty, ends the editor without changing anything. Without Pi's dialogs (print or JSON mode), `hooks edit` shows a warning that names the settings file and says to edit `hooks.quotaLimit` there by hand.
 
