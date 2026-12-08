@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]";
+const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -820,7 +820,7 @@ function hooksSetup(settings: unknown) {
 	registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: file });
 	const notes: any[] = [], status: any[] = [];
 	const ctx = { ui: { notify: (...a: any[]) => notes.push(a), setStatus: (...a: any[]) => status.push(a) } };
-	return { ...f, sent, emitted, notes, status, ctx, done: () => rmSync(dir, { recursive: true, force: true }) };
+	return { ...f, file, sent, emitted, notes, status, ctx, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const limit5h = (resetSec: number) => ({ status: 429, headers: {
 	"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(resetSec), "anthropic-ratelimit-unified-representative-claim": "five_hour",
@@ -860,6 +860,49 @@ test("quotaLimit hooks: none configured sends nothing; /claude-relay hooks lists
 		await s.commands["claude-relay"].handler("hooks test", s.ctx);
 		assert.deepEqual(s.notes, [["Claude relay hooks:\nquotaLimit (5h): /mox {resetIn} continúa", "info"], ["Claude relay hooks test (dry run, nothing is run):\nquotaLimit (5h): /mox +5h continúa", "info"]]);
 		assert.deepEqual(s.sent, []);
-		assert.match(s.commands["claude-relay"].description, /hooks \[test\]/);
+		assert.match(s.commands["claude-relay"].description, /hooks \[test\|edit\]/);
+	} finally { s.done(); }
+});
+
+test("hooks edit: the editor flow opens from the command, saves to the settings file and applies at once (no restart); other keys are kept", async () => {
+	const s = hooksSetup({ timing: true });
+	try {
+		const picks = [/^quotaLimit/, /^\+ Add hook/, /^5h/];
+		const ctx = { ...s.ctx, ui: { ...s.ctx.ui,
+			select: async (_t: string, options: string[]) => { const re = picks.shift()!; const hit = options.find((o) => re.test(o)); assert.ok(hit, String(re)); return hit; },
+			editor: async (_t: string, prefill?: string) => { assert.equal(prefill, "/mox {resetIn} "); return "/mox {resetIn} sigue"; },
+		} };
+		await s.commands["claude-relay"].handler("hooks edit", ctx);
+		assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { timing: true, hooks: { quotaLimit: [{ window: "5h", run: "/mox {resetIn} sigue" }] } });
+		assert.equal(s.notes.length, 1);
+		assert.match(s.notes[0][0], /^Claude relay hook saved\. Dry run \(nothing is run\): quotaLimit \(5h\): \/mox \+5h sigue$/);
+		// the hook just added runs on the next limit, without a restart
+		const reset = Math.floor(Date.now() / 1000) + 2 * 3600 + 30;
+		s.handlers.after_provider_response(limit5h(reset), s.ctx);
+		s.handlers.agent_settled({ aborted: false }, s.ctx);
+		assert.deepEqual(s.sent, [["/mox +2h1m sigue", { expandPromptTemplates: true }]]);
+		assert.deepEqual(picks, [], "every select was asked");
+	} finally { s.done(); }
+});
+
+test("hooks edit without dialogs (text mode) warns how to edit the file by hand; hooks, hooks test and unknown subcommands behave as before", async () => {
+	const s = hooksSetup({ hooks: { quotaLimit: [{ window: "5h", run: "/mox {resetIn} continúa" }] } });
+	try {
+		await s.commands["claude-relay"].handler("hooks edit", s.ctx);
+		await s.commands["claude-relay"].handler("  HOOKS   Edit ", s.ctx);
+		assert.equal(s.notes.length, 2);
+		for (const [m, t] of s.notes.splice(0)) { assert.equal(t, "warning"); assert.ok(m.includes("hooks.quotaLimit") && m.includes("s.json"), m); }
+		await s.commands["claude-relay"].handler("hooks", s.ctx);
+		await s.commands["claude-relay"].handler("hooks test", s.ctx);
+		await s.commands["claude-relay"].handler("hooks run", s.ctx);
+		await s.commands["claude-relay"].handler("hooks edit now", s.ctx);
+		assert.deepEqual(s.notes, [
+			["Claude relay hooks:\nquotaLimit (5h): /mox {resetIn} continúa", "info"],
+			["Claude relay hooks test (dry run, nothing is run):\nquotaLimit (5h): /mox +5h continúa", "info"],
+			[USAGE, "warning"], [USAGE, "warning"],
+		]);
+		const labels = async (p: string) => ((await s.commands["claude-relay"].getArgumentCompletions(p)) ?? []).map((i: any) => i.value);
+		assert.deepEqual(await labels("hooks "), ["hooks test", "hooks edit"]);
+		assert.deepEqual(s.sent, []);
 	} finally { s.done(); }
 });

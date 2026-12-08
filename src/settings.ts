@@ -5,7 +5,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, 
 import { basename, dirname, join } from "node:path";
 import { statsText, type Stats } from "./stats.ts";
 import { timingStateText, type Timing } from "./timing.ts";
-import { toHooks, type HookSettings } from "./hooks.ts";
+import { toHooks, type HookSettings, type QuotaHook } from "./hooks.ts";
 
 export interface NotifySettings {
 	/** Pop-up for the approaching-limit warning ("Claude usage warning…"). */
@@ -133,8 +133,10 @@ export interface Settings {
 	statusLabel(): StatusLabel;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setStatusLabel(label: StatusLabel): boolean;
-	/** The configured hooks (`hooks.quotaLimit`; a copy, empty by default). Read once at load: edited by hand, applied after a restart or `/reload`. */
+	/** The configured hooks (`hooks.quotaLimit`; a copy, empty by default). Read on every settle; a hand edit of the file applies after a restart or `/reload`. */
 	hooks(): HookSettings;
+	/** Replaces `hooks.quotaLimit` (the hooks editor): the in-memory hooks change at once, so they apply without a restart. Every other key, other keys inside `hooks` and entries that were not valid hooks are kept in the file. Persists; returns false when the file could not be written. */
+	setHooks(quotaLimit: QuotaHook[]): boolean;
 }
 
 /** Temp file in the same directory (0600), then rename: readers never see a half-written file. */
@@ -159,7 +161,7 @@ export function createSettings(file: string): Settings {
 	let resetWhen = toResetWhen(loaded);
 	let resetFormat = toResetFormat(loaded);
 	let statusLabel = toStatusLabel(loaded);
-	const hooks = toHooks(loaded);
+	let hooks = toHooks(loaded);
 	/**
 	 * Re-reads the file (another Pi process may have changed another switch) and writes `change(raw)` over it, keeping every other key.
 	 * `sync` takes the saved values back only for the setting being changed: another setting whose own save failed keeps its in-memory value.
@@ -234,6 +236,18 @@ export function createSettings(file: string): Settings {
 			);
 		},
 		hooks: () => ({ quotaLimit: hooks.quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored }),
+		setHooks(quotaLimit) {
+			hooks = { quotaLimit: quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored };
+			return persist(
+				(raw) => {
+					const h = isObj(raw.hooks) ? raw.hooks : {};
+					// Entries the relay ignores (not a Pi command, bad window) are not the editor's to drop: they stay after the valid ones.
+					const invalid = (Array.isArray(h.quotaLimit) ? h.quotaLimit : []).filter((item) => toHooks({ hooks: { quotaLimit: [item] } }).quotaLimit.length === 0);
+					return { ...raw, hooks: { ...h, quotaLimit: [...quotaLimit.map((x) => ({ ...x })), ...invalid] } };
+				},
+				(merged) => { hooks = toHooks(merged); },
+			);
+		},
 	};
 }
 
@@ -242,7 +256,7 @@ export const usageStatusStateLine = (on: boolean) => `Claude relay usage in stat
 export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
@@ -315,7 +329,7 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const last = parts.pop() ?? "";
 	const head = parts.join(" ");
 	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]
-		: parts.length === 1 && parts[0] === "hooks" ? ["test"]
+		: parts.length === 1 && parts[0] === "hooks" ? ["test", "edit"]
 		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
 		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "when" ? [...RESET_WHENS]

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Hooks editor: `/claude-relay hooks edit`, and a **Hooks** item in `/claude-relay settings`, edit the quota-limit hooks from the TUI. Pick the event (shown with its variables), pick a hook or add one, edit its line in Pi's editor (prefilled; the title lists `{resetTime}`, `{resetIn}`, `{window}` and `{resetIso}` with examples), change its window or delete it. A save is written to `claude-relay-settings.json` (other keys are kept), applies at once with no restart, and shows what the hook would run. An invalid line warns and changes nothing; a cancelled dialog changes nothing; without Pi's dialogs the command says to edit `hooks.quotaLimit` in the file by hand. See the README's **Hooks** section.
+
 ## 0.8.0
 
 ### Added

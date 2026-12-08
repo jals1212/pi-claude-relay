@@ -449,11 +449,47 @@ test("hooks: read from the file (opt-in, empty by default); runRelayCommand list
 	run("HOOKS Test");
 	assert.deepEqual(notes.splice(0), [["LIST", "info"], ["TEST", "info"]]);
 	for (const bad of ["hooks run", "hooks test now"]) { run(bad); assert.deepEqual(notes.splice(0), [[COMMAND_USAGE, "warning"]], bad); }
-	assert.match(COMMAND_USAGE, /hooks \[test\]/);
+	assert.match(COMMAND_USAGE, /hooks \[test\|edit\]/);
 }));
 
 test("completions offer hooks and its test", () => {
 	assert.deepEqual(relayArgumentCompletions("ho")?.map((i) => i.value), ["hooks"]);
-	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test"]);
+	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test", "hooks edit"]);
+	assert.deepEqual(relayArgumentCompletions("hooks e")?.map((i) => i.value), ["hooks edit"]);
 	assert.equal(relayArgumentCompletions("hooks test "), null);
+	assert.equal(relayArgumentCompletions("hooks edit "), null);
 });
+
+test("setHooks persists hooks.quotaLimit, keeps every other key (and other keys inside hooks and invalid entries), and applies at once", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ timing: true, status: { label: "star" }, hooks: { other: [1], quotaLimit: [{ run: "/old" }, { run: "echo no" }] } }));
+	const s = createSettings(file);
+	assert.deepEqual(s.hooks(), { quotaLimit: [{ run: "/old" }], ignored: 1 });
+	assert.equal(s.setHooks([{ window: "5h", run: "/mox {resetIn} a" }, { run: "/b" }]), true);
+	assert.deepEqual(s.hooks(), { quotaLimit: [{ window: "5h", run: "/mox {resetIn} a" }, { run: "/b" }], ignored: 1 });
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { timing: true, status: { label: "star" }, hooks: { other: [1], quotaLimit: [{ window: "5h", run: "/mox {resetIn} a" }, { run: "/b" }, { run: "echo no" }] } });
+	const copy = s.hooks(); copy.quotaLimit[0].run = "/changed";
+	assert.equal(s.hooks().quotaLimit[0].run, "/mox {resetIn} a", "hooks() is a copy");
+	assert.deepEqual(createSettings(file).hooks().quotaLimit, [{ window: "5h", run: "/mox {resetIn} a" }, { run: "/b" }]);
+	assert.equal(s.setHooks([]), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).hooks, { other: [1], quotaLimit: [{ run: "echo no" }] });
+	// another Pi process changed another key meanwhile: it is kept
+	writeFileSync(file, JSON.stringify({ timing: false, keepalive: { enabled: true }, hooks: {} }));
+	assert.equal(s.setHooks([{ run: "/c" }]), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { timing: false, keepalive: { enabled: true }, hooks: { quotaLimit: [{ run: "/c" }] } });
+}));
+
+test("setHooks creates the file when missing; a symlinked file is refused (false) but the value applies until restart", () => inTmp((dir) => {
+	const file = join(dir, "agent", "s.json");
+	const s = createSettings(file);
+	assert.equal(s.setHooks([{ run: "/x" }]), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { hooks: { quotaLimit: [{ run: "/x" }] } });
+	const target = join(dir, "t.json");
+	writeFileSync(target, "{}");
+	const link = join(dir, "l.json");
+	symlinkSync(target, link);
+	const l = createSettings(link);
+	assert.equal(l.setHooks([{ run: "/y" }]), false);
+	assert.deepEqual(l.hooks().quotaLimit, [{ run: "/y" }]);
+	assert.equal(readFileSync(target, "utf8"), "{}");
+}));

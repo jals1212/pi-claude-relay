@@ -96,6 +96,13 @@ export function createHooks(opts: {
 	let lastFired: string | undefined;
 	let lastHeaders: Record<string, string> = {};
 	const signature = (l: QuotaLimit) => `${l.windows.join(",")}|${l.resetsAt}`;
+	const preview = (h: QuotaHook): string => {
+		const t = now();
+		const window = h.window ?? "5h";
+		const seen = Number(lastHeaders[H + `${window}-reset`]);
+		const resetsAt = Number.isFinite(seen) && seen * 1000 > t ? seen : (t + SAMPLE_MS[window]) / 1000;
+		return `quotaLimit (${window}): ${expandHook(h.run, quotaVars({ window, windows: [window], resetsAt }, t))}`;
+	};
 
 	return {
 		/** `after_provider_response` headers: remembers an exhausted quota until the run settles; any other status clears it. */
@@ -129,17 +136,13 @@ export function createHooks(opts: {
 				...(ignored ? [`${ignored} invalid quotaLimit ${ignored === 1 ? "entry" : "entries"} ignored (run must be a Pi command starting with /, window 5h or 7d)`] : []),
 			].join("\n");
 		},
-		/** `/claude-relay hooks test`: what each hook would run, with the last reset seen for its window (or a sample one); nothing runs. */
+		/** The dry-run line of one hook: its command with the last reset seen for its window (or a sample one); nothing runs. */
+		preview,
+		/** `/claude-relay hooks test`: what each hook would run; nothing runs. */
 		test(): string {
 			const hooks = opts.hooks().quotaLimit;
 			if (!hooks.length) return NONE;
-			const t = now();
-			return ["Claude relay hooks test (dry run, nothing is run):", ...hooks.map((h) => {
-				const window = h.window ?? "5h";
-				const seen = Number(lastHeaders[H + `${window}-reset`]);
-				const resetsAt = Number.isFinite(seen) && seen * 1000 > t ? seen : (t + SAMPLE_MS[window]) / 1000;
-				return `quotaLimit (${window}): ${expandHook(h.run, quotaVars({ window, windows: [window], resetsAt }, t))}`;
-			})].join("\n");
+			return ["Claude relay hooks test (dry run, nothing is run):", ...hooks.map(preview)].join("\n");
 		},
 	};
 }

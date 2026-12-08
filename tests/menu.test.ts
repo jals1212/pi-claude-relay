@@ -291,3 +291,57 @@ test("menu: 'Status bar label' cycles claude/relay/loop/asterisk/star/keycap, cl
 		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { status: { label: "star" } });
 	} finally { r.done(); }
 });
+
+test("menu: a 'Hooks' item (after the keepalive, before stats) shows how many hooks are configured; it exists only when the editor is wired", () => {
+	const r = rig();
+	try {
+		assert.equal(menuItems(r.deps, truncate).some((i) => i.id === MENU_IDS.hooks), false);
+		const deps = { ...r.deps, editHooks: async () => {} };
+		let items = menuItems(deps, truncate);
+		const ids = items.map((i) => i.id);
+		const item = items.find((i) => i.id === MENU_IDS.hooks)!;
+		assert.deepEqual([item.label, item.currentValue, item.values], ["Hooks", "none", undefined]);
+		assert.ok(item.description!.includes("Enter to edit"));
+		assert.deepEqual(ids.slice(-3), [MENU_IDS.keepalive, MENU_IDS.hooks, MENU_IDS.stats]);
+		r.settings.setHooks([{ run: "/a" }, { window: "7d", run: "/b" }]);
+		items = menuItems(deps, truncate);
+		assert.equal(items.find((i) => i.id === MENU_IDS.hooks)!.currentValue, "2 configured");
+	} finally { r.done(); }
+});
+
+test("openRelayMenu: Enter on 'Hooks' closes the menu first, then opens the hooks editor (dialogs cannot run inside the menu); other items never do", async () => {
+	const r = rig();
+	try {
+		const order: string[] = [];
+		let component: any;
+		const ui = {
+			notify: (m: string, t?: string) => r.notes.push([m, t]),
+			custom: (factory: any) => new Promise((resolve) => { component = factory({ requestRender() {} }, {}, {}, () => { order.push("menu closed"); resolve(undefined); }); }),
+		};
+		const deps = { ...r.deps, editHooks: async () => { order.push("editor"); } };
+		const tick = () => new Promise((resolve) => setImmediate(resolve));
+		const opened = openRelayMenu({ mode: "tui", hasUI: true, ui }, deps);
+		await tick();
+		FakeList.last.onChange(MENU_IDS.timing, "on");
+		assert.deepEqual(order, []);
+		const item = FakeList.last.items.find((i) => i.id === MENU_IDS.hooks)!;
+		const sub = item.submenu!("none", () => {});
+		assert.equal(typeof sub.render, "function");
+		assert.deepEqual(sub.render(20), []);
+		assert.equal(await opened, true);
+		assert.deepEqual(order, ["menu closed", "editor"]);
+		// Esc on the menu does not open the editor
+		order.length = 0;
+		const esc = openRelayMenu({ mode: "tui", hasUI: true, ui }, deps);
+		await tick();
+		FakeList.last.onCancel();
+		assert.equal(await esc, true);
+		assert.deepEqual(order, ["menu closed"]);
+		// an editor that throws never breaks the menu
+		const bad = openRelayMenu({ mode: "tui", hasUI: true, ui }, { ...deps, editHooks: async () => { throw new Error("x"); } });
+		await tick();
+		FakeList.last.items.find((i) => i.id === MENU_IDS.hooks)!.submenu!("none", () => {});
+		assert.equal(await bad, true);
+		assert.ok(component);
+	} finally { r.done(); }
+});

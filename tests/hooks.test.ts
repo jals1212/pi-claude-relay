@@ -203,3 +203,10 @@ test("test: a dry run with the last reset seen per window, or a sample reset; no
 	assert.deepEqual(s.sent, []);
 	assert.deepEqual(s.emitted, []);
 });
+
+test("preview: the dry-run line of one hook, the same text hooks test shows for it", () => {
+	const h = createHooks({ hooks: () => hooks({ window: "7d", run: "/mox {resetIn} {window}" }, { run: "/mox {resetTime}" }), send: () => {}, now: () => NOW });
+	assert.equal(h.preview({ window: "7d", run: "/mox {resetIn} {window}" }), "quotaLimit (7d): /mox +168h 7d");
+	assert.equal(h.preview({ run: "/mox {resetTime}" }), "quotaLimit (5h): /mox 13:24");
+	assert.deepEqual(h.test().split("\n").slice(1), ["quotaLimit (7d): /mox +168h 7d", "quotaLimit (5h): /mox 13:24"]);
+});

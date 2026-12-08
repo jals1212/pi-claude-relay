@@ -33,7 +33,7 @@ export async function loadTuiLib(): Promise<TuiLib> {
 	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any };
 }
 
-export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", label: "status.label", timing: "timing", keepalive: "keepalive", stats: "stats" } as const;
+export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", label: "status.label", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
 const onOff = (on: boolean) => (on ? "on" : "off");
 
 export interface MenuDeps {
@@ -42,6 +42,8 @@ export interface MenuDeps {
 	timing?: Pick<Timing, "file" | "summary">;
 	/** Called after the usage-in-status-bar switch, the reset-time settings or the label changed (saved or not), so the live footer follows at once. */
 	onUsageStatus?: () => void;
+	/** Opens the hooks editor. Wired: the menu has a "Hooks" item that closes the menu and then runs it (the editor's dialogs cannot open inside the menu component). */
+	editHooks?: () => Promise<void>;
 	/** Defaults to `loadTuiLib`. */
 	loadLib?: () => Promise<TuiLib>;
 }
@@ -58,7 +60,7 @@ function infoView(lines: () => string[], truncate: TuiLib["truncateToWidth"]): N
 	};
 }
 
-export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"]): MenuItem[] {
+export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], closeForHooks?: () => void): MenuItem[] {
 	const notify = d.settings.notify();
 	const keepalive = d.settings.keepalive();
 	const items: MenuItem[] = [
@@ -71,6 +73,15 @@ export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"]): Men
 		{ id: MENU_IDS.timing, label: "Latency timing", description: `Record per-request latency (no prompt text) to ${d.timing?.file ?? "<agent home>/claude-relay-timing.jsonl"}. Off by default.`, currentValue: onOff(d.settings.timing()), values: ["on", "off"] },
 		{ id: MENU_IDS.keepalive, label: "Cache keepalive", description: `Keep claude's prompt cache warm while a session is idle: a ping every ${keepalive.intervalMinutes} min, up to ${keepalive.maxIdleMinutes} min. Off by default.`, currentValue: onOff(keepalive.enabled), values: ["on", "off"] },
 	];
+	if (d.editHooks) {
+		const count = d.settings.hooks().quotaLimit.length;
+		items.push({
+			id: MENU_IDS.hooks, label: "Hooks", description: "Pi commands to run when a Claude usage limit is reached (for example /mox at the reset time). Enter to edit them: the menu closes and the editor opens.",
+			currentValue: count ? `${count} configured` : "none",
+			// Enter closes the menu (the editor then opens from `openRelayMenu`); the submenu itself shows nothing.
+			submenu: () => { closeForHooks?.(); return { render: () => [], invalidate() {}, handleInput() {} }; },
+		});
+	}
 	// One view for both sources, shown whenever either is wired; statsText leaves out the part whose source is missing.
 	if (d.stats || d.timing) {
 		const { stats, timing, settings } = d;
@@ -110,8 +121,9 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 	try {
 		const lib = await (d.loadLib ?? loadTuiLib)();
 		const ui = ctx!.ui!;
+		let editHooks = false;
 		await ui.custom!((tui, theme, _keybindings, done) => {
-			const items = menuItems(d, lib.truncateToWidth);
+			const items = menuItems(d, lib.truncateToWidth, () => { editHooks = true; done(undefined); });
 			const list = new lib.SettingsList(
 				items, Math.min(items.length + 2, 15), lib.getSettingsListTheme(),
 				(id, value) => {
@@ -133,6 +145,7 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 				handleMouse: (event: unknown) => list.handleMouse?.(event),
 			};
 		});
+		if (editHooks) { try { await d.editHooks?.(); } catch { /* the editor reports its own problems; it never breaks the menu */ } }
 		return true;
 	} catch (error) {
 		// Say why: a silent fallback hides a host change (e.g. pi-tui no longer resolving) behind the text output.

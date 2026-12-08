@@ -64,9 +64,10 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 - **Usage in status bar**, **Reset time in status bar**, **Reset time format** and **Status bar label** (see [Usage in the status bar](#usage-in-the-status-bar)),
 - **Latency timing** (see [Latency timing](#latency-timing); its description shows the log file),
 - **Cache keepalive** (see [Cache keepalive](#cache-keepalive); its description shows the ping interval and idle limit),
+- **Hooks**, the number of configured hooks; Enter closes the menu and opens the [hooks editor](#hooks-editor),
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
-`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu. The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
+`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu (`hooks edit` needs Pi's dialogs and otherwise warns). The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
 
 ### Settings file
 
@@ -94,9 +95,9 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
 | `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 59, since the cache lives one hour; anything else means the default) |
 | `keepalive.maxIdleMinutes` | `180` | file only | Idle minutes after which the pings stop until your next message (a number from 1 to 1440; anything else means the default) |
-| `hooks.quotaLimit` | `[]` | file only | Pi commands to run when a usage limit is reached (see [Hooks](#hooks)); `/claude-relay hooks` lists them |
+| `hooks.quotaLimit` | `[]` | `/claude-relay hooks edit` (or by hand) | Pi commands to run when a usage limit is reached (see [Hooks](#hooks)); `/claude-relay hooks` lists them |
 
-The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts (`hooks` too: edit it, then restart Pi or `/reload`).
+The file is created on the first change; a missing file, an unreadable one, or a missing or invalid key means the default. Each change re-reads the file and writes only its own key, so other keys (and changes another Pi process made) are kept. Editing the file by hand works too; the relay reads it when Pi starts (`hooks` too: after editing it by hand, restart Pi or `/reload`; the hooks editor applies its changes at once).
 
 ### Notifications
 
@@ -172,7 +173,7 @@ Anthropic keeps a prompt cache entry for one hour. If you leave a Pi session idl
 
 ### Hooks
 
-Hooks run a Pi command when a Claude usage limit is reached, for example to schedule a [pi-mox](https://github.com/jals1212/pi-mox) cue for the time the quota refreshes. They are **off by default** (no hooks) and have no menu item or switch command: add them to the settings file by hand.
+Hooks run a Pi command when a Claude usage limit is reached, for example to schedule a [pi-mox](https://github.com/jals1212/pi-mox) cue for the time the quota refreshes. They are **off by default** (no hooks). Add them with the [hooks editor](#hooks-editor) (`/claude-relay hooks edit`, or **Hooks** in the settings menu) or by editing the settings file by hand:
 
 ```json
 {
@@ -190,14 +191,28 @@ Hooks run a Pi command when a Claude usage limit is reached, for example to sche
 - **Run time.** The commands run when the Pi run settles (`agent_settled`, Pi idle), not at the response that hit the limit: a command sent while Pi is streaming would reach the model as plain text instead of running.
 - **Failures.** Hooks only observe; one that fails never breaks a turn or the footer. It shows the warning `Claude relay hook failed (quotaLimit: <command>): <error>`.
 - **Event.** For other extensions, the relay also emits `claude-relay:quota` on `pi.events`, once per reset, even with no hooks configured (also when the run settles). Payload: `event` (`"quotaLimit"`), `window` (the blocking window), `windows` (every exhausted window), `resetsAt` (epoch seconds), `resetTime`, `resetIn` and `resetIso`.
-- **Reload.** The hooks are read when Pi starts: after editing the file, restart Pi or `/reload`.
+- **Reload.** A hook saved from the editor applies at once. The hooks you edit in the file by hand are read when Pi starts: restart Pi or `/reload`.
 
 ```
 /claude-relay hooks          # list the configured hooks
 /claude-relay hooks test     # show what each would run; nothing is run
+/claude-relay hooks edit     # open the hooks editor (see below)
 ```
 
 `hooks test` fills the variables with the last reset time seen for the hook's window (a hook without `window` uses `5h`), or with a sample 5 hours (`5h`) or 7 days (`7d`) from now when none is known.
+
+#### Hooks editor
+
+`/claude-relay hooks edit`, or the **Hooks** item of `/claude-relay settings` (the menu closes and the editor opens), edits the hooks with Pi's own dialogs, one step at a time:
+
+1. **Event.** Each event is listed with the variables it offers (today only `quotaLimit: {resetTime} {resetIn} {window} {resetIso}`).
+2. **Hook.** The hooks of the event, each as its window and line, or `+ Add hook`.
+3. **Action** (an existing hook): `Edit line`, `Change window` or `Delete hook`.
+4. **Line.** Pi's editor, prefilled with the current line (a new hook starts as `/mox {resetIn} `). Its title shows each variable with an example (`{resetTime}` = `14:00`, `{resetIn}` = `+2h6m`, `{window}` = `5h`, `{resetIso}`) and that the line must start with `/`. A line that does not start with `/`, or is only `/`, shows a warning and changes nothing.
+5. **Window.** `both`, `5h` or `7d` (for a new hook, asked after the line).
+6. **Save.** The change is written to `claude-relay-settings.json` (every other key is kept, and so are entries the relay ignores) and applies at once, with no restart; then the editor shows what the hook would run, as `hooks test` does.
+
+Cancelling any dialog (Esc), or leaving the editor empty, ends the editor without changing anything. Without Pi's dialogs (print or JSON mode), `hooks edit` shows a warning that names the settings file and says to edit `hooks.quotaLimit` there by hand.
 
 Two caveats. For the `7d` window prefer `{resetIn}`: `/mox HH:MM` means today or tomorrow, and a 7-day reset can be days away. And pi-mox cues live only while Pi runs: a cue is lost if you close Pi before it fires.
 

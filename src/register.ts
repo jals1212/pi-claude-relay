@@ -7,6 +7,7 @@ import { createSession, type RelaySession, type SessionDeps, type TurnInfo } fro
 import { createMcpHost } from "./mcp-host.ts";
 import { spawnClaude, removeSessionTranscripts, sweepStaleTranscripts, sweepStaleLaunchDirs } from "./claude-process.ts";
 import { createHooks } from "./hooks.ts";
+import { editHooks } from "./hooks-editor.ts";
 import { createRateLimitHandler, STATUS_ID } from "./rate-limit.ts";
 import { paint, themeOf, type Segment } from "./footer-color.ts";
 import { createHash } from "node:crypto";
@@ -81,7 +82,8 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	const env = deps.env ?? process.env;
 	const agentHome = env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 	const configDir = deps.configDir ?? join(agentHome, "claude-relay");
-	const settings = createSettings(deps.settingsFile ?? join(agentHome, "claude-relay-settings.json"));
+	const settingsFile = deps.settingsFile ?? join(agentHome, "claude-relay-settings.json");
+	const settings = createSettings(settingsFile);
 	sweepStaleTranscripts(configDir, STALE_TRANSCRIPT_MS);
 	sweepStaleLaunchDirs(configDir, STALE_TRANSCRIPT_MS);
 	const timing = createTiming({ file: deps.timingFile ?? join(agentHome, "claude-relay-timing.jsonl"), enabled: () => settings.timing() });
@@ -118,19 +120,22 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	}) as any);
 	pi.on("agent_settled" as any, ((_event: any, ctx: any) => { try { hooks.settled(ctx); } catch { /* ignore */ } }) as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test]]",
+		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
 			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks);
 			const word = args.trim().toLowerCase();
+			const editHooksNow = () => editHooks(ctx as any, { settings, preview: (h) => hooks.preview(h), file: settingsFile });
 			// No arguments: the stats, exactly as `/claude-relay stats`.
 			if (word === "") return run("stats");
 			if (word === "settings") {
 				// The settings menu in an interactive Pi; anywhere else, or when it cannot open, the usage text.
-				const opened = await openRelayMenu(ctx as any, { settings, stats: provider.stats, timing, loadLib: deps.loadTuiLib, onUsageStatus: () => rateLimit.refresh(ctx as any) });
+				const opened = await openRelayMenu(ctx as any, { settings, stats: provider.stats, timing, loadLib: deps.loadTuiLib, editHooks: editHooksNow, onUsageStatus: () => rateLimit.refresh(ctx as any) });
 				if (!opened) { try { (ctx as any)?.ui?.notify?.(COMMAND_USAGE, "warning"); } catch { /* UI problems never break a command */ } }
 				return;
 			}
+			// The hooks editor: Pi's dialogs in an interactive Pi; anywhere else a warning on editing the file by hand.
+			if (word.split(/\s+/).join(" ") === "hooks edit") return editHooksNow();
 			run(args);
 		},
 	});
