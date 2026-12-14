@@ -76,7 +76,7 @@ function toResetShow(raw: Record<string, unknown>): ResetShow {
 	return isResetShow(s.resetShow) ? s.resetShow : "countdown";
 }
 
-/** The footer usage line's prefix: the word `Claude`, the relay symbol `⎍`, the loop `🔁`, or the emoji asterisks `✳️`, `✴️` and `*️⃣` (with U+FE0F so they always draw as emoji). */
+/** The footer usage line's prefix: the word `Claude`, the relay symbol `⎍`, the loop `🔁`, the sparkles `✨`, the star `⭐` or the diamond `💠` (emoji that draw as emoji without U+FE0F, so mobile terminals that ignore the variation selector show them too). */
 export type StatusLabel = "claude" | "relay" | "loop" | "asterisk" | "star" | "keycap";
 export const STATUS_LABELS: readonly StatusLabel[] = ["claude", "relay", "loop", "asterisk", "star", "keycap"];
 const isStatusLabel = (v: unknown): v is StatusLabel => typeof v === "string" && (STATUS_LABELS as readonly string[]).includes(v);

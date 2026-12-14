@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { paint } from "../src/footer-color.ts";
-import { anthropicRateLimitHeaders, describeRateLimitHeaders, createRateLimitHandler, retryableRateLimitMessage } from "../src/rate-limit.ts";
+import { anthropicRateLimitHeaders, describeRateLimitHeaders, createRateLimitHandler, retryableRateLimitMessage, LABEL_PREFIX } from "../src/rate-limit.ts";
 
 const NOW = 1_800_000_000_000;
 const info = (over: any = {}) => ({
@@ -366,9 +366,9 @@ test("label relay: the footer prefix is ⎍ in every state, loop is 🔁, asteri
 	const d = (i: any) => describeRateLimitHeaders(anthropicRateLimitHeaders(i), NOW, { when: "always", format: "compact" }, "relay")!;
 	assert.equal(d(info()).footer, "⎍ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
 	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "loop")!.footer, "🔁 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
-	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "asterisk")!.footer, "✳️ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
-	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "star")!.footer, "✴️ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
-	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "keycap")!.footer, "*️⃣ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
+	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "asterisk")!.footer, "✨ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
+	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "star")!.footer, "⭐ 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
+	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(info()), NOW, { when: "always", format: "compact" }, "keycap")!.footer, "💠 5h 14% ↻2h 5m · 7d 50% ↻2d 7h");
 	assert.equal(describeRateLimitHeaders({ "anthropic-ratelimit-unified-status": "allowed" }, NOW, undefined, "relay")!.footer, "⎍ ok");
 	const r = d({ status: "rejected", resetsAt: NOW / 1000 + 7500 });
 	assert.equal(r.footer, "⎍ limit reached · resets in 2h 5m");
@@ -429,4 +429,9 @@ test("repaint with usage seen only while the line was off paints it once the lin
 	on.v = true;
 	assert.equal(handle.repaint(ctx), "painted");
 	assert.equal(status.length, 1);
+});
+
+test("every label prefix draws as emoji or text without U+FE0F, so mobile terminals that ignore the variation selector show it as designed", () => {
+	for (const [label, prefix] of Object.entries(LABEL_PREFIX)) assert.equal(prefix.includes("\uFE0F"), false, label);
+	assert.deepEqual(LABEL_PREFIX, { claude: "Claude", relay: "⎍", loop: "🔁", asterisk: "✨", star: "⭐", keycap: "💠" });
 });

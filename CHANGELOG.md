@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `/claude-relay refresh` repaints the usage line now; with no usage seen yet it says so, and with the usage line off it says that instead. Listed in the command description, the usage text and the argument completions.
 - Reset times in the footer can show the clock time instead of a countdown: `/claude-relay reset show clock` (or **Reset time shows** in `/claude-relay settings`, next to **Reset time format**) turns `(resets in 52m)` into `(resets at 17:01)` and `↻52m` into `↻17:01`; a reset on another day also shows the weekday (`Wed 09:00`). The reached-limit footer (`Claude limit reached · resets at 17:01`) and a warning's reset fallback follow it; the pop-up messages are unchanged. `countdown` is the default, so nothing changes unless you opt in. Saved as `status.resetShow` in `claude-relay-settings.json`; `/claude-relay reset` now names all three reset settings (`always, full, countdown`).
 
+### Changed
+
+- The `asterisk`, `star` and `keycap` status bar labels now draw as `✨`, `⭐` and `💠`. Their old glyphs (`✳️`, `✴️`, `*️⃣`) needed the U+FE0F variation selector to draw as emoji, and mobile terminals that ignore it showed plain text (`✴`). The new glyphs are emoji on their own, so they look the same everywhere; the label names and settings are unchanged.
+
 ## 0.9.0
 
 ### Added

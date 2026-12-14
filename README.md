@@ -91,7 +91,7 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `status.resetWhen` | `"always"` | `/claude-relay reset when always\|near\|never` | When the footer shows each usage window's reset time |
 | `status.resetFormat` | `"full"` | `/claude-relay reset format full\|compact` | How the footer shows each usage window's reset time |
 | `status.resetShow` | `"countdown"` | `/claude-relay reset show countdown\|clock` | Whether a reset time shows as a countdown (`52m`) or as the local clock time (`17:01`) |
-| `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✳️`, `✴️` or `*️⃣` |
+| `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✨`, `⭐` or `💠` |
 | `timing` | `false` | `/claude-relay timing on\|off` | Latency timing log (`claude-relay-timing.jsonl`) |
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
 | `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 59, since the cache lives one hour; anything else means the default) |
@@ -150,9 +150,9 @@ Three settings shape each window's reset time: **Reset time in status bar** choo
 /claude-relay label claude     # Claude 5h 48% ↻52m · 7d 73% ↻8h 12m   (default)
 /claude-relay label relay      # ⎍ 5h 48% ↻52m · 7d 73% ↻8h 12m   (the relay symbol)
 /claude-relay label loop       # 🔁 5h 48% ↻52m · 7d 73% ↻8h 12m
-/claude-relay label asterisk   # ✳️ 5h 48% ↻52m · 7d 73% ↻8h 12m
-/claude-relay label star       # ✴️ 5h 48% ↻52m · 7d 73% ↻8h 12m
-/claude-relay label keycap     # *️⃣ 5h 48% ↻52m · 7d 73% ↻8h 12m
+/claude-relay label asterisk   # ✨ 5h 48% ↻52m · 7d 73% ↻8h 12m
+/claude-relay label star       # ⭐ 5h 48% ↻52m · 7d 73% ↻8h 12m
+/claude-relay label keycap     # 💠 5h 48% ↻52m · 7d 73% ↻8h 12m
 ```
 
 It applies to every state of the usage line (`⎍ limit reached · resets in …` too), at once, and is saved as `{ "status": { "label": "relay" } }`; a missing or unknown value means `claude`. The login line and the pop-ups keep saying Claude.
