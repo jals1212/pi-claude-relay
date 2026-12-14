@@ -354,3 +354,34 @@ test("reset when near: only the window near its own limit shows its reset time; 
 	assert.equal(d(noStatus), "Claude 5h 91% ↻40m · 7d 50% ↻2d 7h");
 	assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders(w(0.91, "allowed_warning", "allowed")), NOW, { when: "always", format: "compact" })!.footer, "Claude 5h 91% ↻40m · 7d 50% ↻2d 7h", "always ignores the per-window status");
 });
+
+test("repaint paints the last usage with the current clock only when usage was seen and the usage line is on; never the login line", () => {
+	const clock = { now: NOW };
+	const on = { v: true };
+	let logins = 0;
+	const handle = createRateLimitHandler({ now: () => clock.now, usageStatus: () => on.v, login: () => { logins++; } });
+	const { status, ctx } = fakeCtx();
+	assert.equal(handle.repaint(ctx), "no-usage");
+	assert.deepEqual(status, []);
+	handle(evOf(info()), ctx);
+	status.length = 0;
+	clock.now = NOW + 60 * 60_000;
+	assert.equal(handle.repaint(ctx), "painted");
+	assert.deepEqual(status, [["claude-relay", "Claude 5h 14% (resets in 1h 5m) · 7d 50% (resets in 2d 6h)"]]);
+	on.v = false;
+	status.length = 0;
+	assert.equal(handle.repaint(ctx), "usage-off");
+	assert.deepEqual(status, []);
+	assert.equal(logins, 0, "repaint never repaints the login line");
+});
+
+test("repaint with usage seen only while the line was off paints it once the line is on", () => {
+	const on = { v: false };
+	const handle = createRateLimitHandler({ now: () => NOW, usageStatus: () => on.v });
+	const { status, ctx } = fakeCtx();
+	handle(evOf(info()), ctx);
+	assert.equal(handle.repaint(ctx), "usage-off");
+	on.v = true;
+	assert.equal(handle.repaint(ctx), "painted");
+	assert.equal(status.length, 1);
+});

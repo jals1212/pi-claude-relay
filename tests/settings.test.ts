@@ -153,7 +153,7 @@ test("a later successful save of one switch does not undo an unsaved change of a
 }));
 
 test("completions offer timing and its on/off", () => {
-	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]);
+	assert.deepEqual(relayArgumentCompletions("")?.map((i) => i.value), ["stats", "settings", "notify", "timing", "status", "refresh", "reset", "label", "keepalive", "hooks"]);
 	assert.deepEqual(relayArgumentCompletions("ti")?.map((i) => i.value), ["timing"]);
 	assert.deepEqual(relayArgumentCompletions("se")?.map((i) => i.value), ["settings"]);
 	assert.equal(relayArgumentCompletions("settings "), null);
@@ -263,7 +263,7 @@ test("/claude-relay reset shows both, sets when or format and repaints; invalid 
 }));
 
 test("completions offer reset, its when/format and their values", () => {
-	assert.deepEqual(relayArgumentCompletions("re")?.map((i) => i.value), ["reset"]);
+	assert.deepEqual(relayArgumentCompletions("res")?.map((i) => i.value), ["reset"]);
 	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format"]);
 	assert.deepEqual(relayArgumentCompletions("reset when ")?.map((i) => i.value), ["reset when always", "reset when near", "reset when never"]);
 	assert.deepEqual(relayArgumentCompletions("reset format c")?.map((i) => i.value), ["reset format compact"]);
@@ -523,3 +523,36 @@ test("setHooks with an update function on a symlinked file: refused (false) and 
 	assert.deepEqual(l.hooks().quotaLimit, [{ run: "/a" }, { run: "/y" }]);
 	assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { hooks: { quotaLimit: [{ run: "/a" }] } });
 }));
+
+test("/claude-relay refresh repaints through the refresh callback and says what it did; extra words warn with the usage", () => inTmp((dir) => {
+	const s = createSettings(join(dir, "s.json"));
+	const notes: [string, string | undefined][] = [];
+	let result: "painted" | "no-usage" | "usage-off" = "painted";
+	let calls = 0;
+	const run = (args: string, withRefresh = true) => runRelayCommand(args, s, { notify: (m, t) => notes.push([m, t]) }, undefined, undefined, undefined, undefined, withRefresh ? () => { calls++; return result; } : undefined);
+	run("refresh");
+	assert.deepEqual(notes.splice(0), [["Claude relay: footer refreshed.", "info"]]);
+	result = "no-usage";
+	run("Refresh");
+	assert.deepEqual(notes.splice(0), [["Claude relay: no usage seen yet; it shows after the first response.", "info"]]);
+	result = "usage-off";
+	run("refresh");
+	assert.deepEqual(notes.splice(0), [["Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.", "info"]]);
+	assert.equal(calls, 3);
+	run("refresh now");
+	assert.deepEqual(notes.splice(0), [[COMMAND_USAGE, "warning"]]);
+	assert.equal(calls, 3, "a bad refresh never repaints");
+	run("refresh", false);
+	assert.deepEqual(notes.splice(0), [[COMMAND_USAGE, "warning"]]);
+	assert.doesNotThrow(() => runRelayCommand("refresh", s, { notify: () => {} }, undefined, undefined, undefined, undefined, () => { throw new Error("stale ctx"); }));
+	assert.match(COMMAND_USAGE, /status \[on\|off\] \| refresh \| reset/);
+}));
+
+test("completions offer refresh (no arguments after it) and leave the other subcommands' completions unchanged", () => {
+	assert.deepEqual(relayArgumentCompletions("re")?.map((i) => i.value), ["refresh", "reset"]);
+	assert.deepEqual(relayArgumentCompletions("ref")?.map((i) => i.value), ["refresh"]);
+	assert.equal(relayArgumentCompletions("refresh "), null);
+	assert.deepEqual(relayArgumentCompletions("status ")?.map((i) => i.value), ["status on", "status off"]);
+	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format"]);
+	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test", "hooks edit"]);
+});

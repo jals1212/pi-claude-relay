@@ -159,9 +159,12 @@ interface UiLike { setStatus?(id: string, text: string | undefined): void; notif
 /**
  * `after_provider_response` handler: footer on every response carrying Anthropic unified headers (unless `usageStatus` is off), notify on state changes
  * (each pop-up kind can be switched off on its own; the footer switch does not affect them).
- * The last usage seen is kept even while the footer is off (its reset times are recomputed on refresh); `refresh(ctx)` re-applies the footer after the switch changed:
+ * The last usage seen is kept even while the footer is off (its reset times are recomputed on refresh); `refresh(ctx)` re-applies the footer after the switch changed (`repaint(ctx)` only re-paints the usage line, for the footer's timer and `/claude-relay refresh`):
  * usage on and one seen → that usage; otherwise `login(ctx)` puts the login line back (the line session start shows under the same status id).
  */
+/** What `repaint` did: painted the usage line, had no usage to paint yet, or found the usage line switched off. */
+export type RepaintResult = "painted" | "no-usage" | "usage-off";
+
 export function createRateLimitHandler(opts: { now?: () => number; notifications?: () => { warning: boolean; limit: boolean }; usageStatus?: () => boolean; reset?: () => ResetOptions; statusLabel?: () => StatusLabel; login?: (ctx: { ui?: UiLike }) => void } = {}) {
 	let lastNotified: string | undefined;
 	let lastHeaders: Record<string, string> | undefined;
@@ -186,6 +189,18 @@ export function createRateLimitHandler(opts: { now?: () => number; notifications
 			if ((opts.usageStatus?.() ?? true) && d) ctx?.ui?.setStatus?.(STATUS_ID, paint(d.segments, themeOf(ctx)));
 			else if (ctx) opts.login?.(ctx);
 		} catch { /* UI problems must never break a command */ }
+	};
+	/**
+	 * Repaints only the usage line, from the last usage seen and the current time (the percentages stay those of the last response).
+	 * Unlike `refresh` it never paints the login line, so it is safe on a timer. Throws what the UI throws (a stale ctx): callers catch.
+	 */
+	handler.repaint = (ctx: { ui?: UiLike } | undefined): RepaintResult => {
+		if (!lastHeaders) return "no-usage";
+		if (!(opts.usageStatus?.() ?? true)) return "usage-off";
+		const d = describe(lastHeaders);
+		if (!d) return "no-usage";
+		ctx?.ui?.setStatus?.(STATUS_ID, paint(d.segments, themeOf(ctx)));
+		return "painted";
 	};
 	return handler;
 }

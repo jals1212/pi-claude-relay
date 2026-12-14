@@ -271,13 +271,14 @@ export const usageStatusStateLine = (on: boolean) => `Claude relay usage in stat
 export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
 /** Handler for `/claude-relay <args>`. */
-export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi | undefined, stats?: Pick<Stats, "summary">, timing?: Pick<Timing, "file" | "summary">, onUsageStatus?: () => void, hooks?: { list(): string; test(): string }): void {
+export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi | undefined, stats?: Pick<Stats, "summary">, timing?: Pick<Timing, "file" | "summary">, onUsageStatus?: () => void, hooks?: { list(): string; test(): string }, refresh?: () => "painted" | "no-usage" | "usage-off"): void {
 	// `onUsageStatus` repaints the footer; it runs after any footer setting (`status`, `reset`, `label`) changed.
+	// `refresh` repaints the usage line now (`/claude-relay refresh`) and reports what it did.
 	const say = (message: string, type: "info" | "warning") => { try { ui?.notify?.(message, type); } catch { /* UI problems never break a command */ } };
 	const [cmd, kind, value, ...rest] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
 	if (cmd === "stats" && (stats || timing) && kind === undefined) return say(statsText(stats?.summary(), timing && { on: settings.timing(), summary: timing.summary() }), "info");
@@ -305,6 +306,14 @@ export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi |
 		say(usageStatusStateLine(settings.usageStatus()), "info");
 		if (!saved) say("Could not save the setting; it applies until Pi restarts.", "warning");
 		return;
+	}
+	if (cmd === "refresh") {
+		if (!refresh || kind !== undefined) return say(COMMAND_USAGE, "warning");
+		let result: ReturnType<typeof refresh>;
+		try { result = refresh(); } catch { return; /* the footer must never break a command */ }
+		return say(result === "painted" ? "Claude relay: footer refreshed."
+			: result === "no-usage" ? "Claude relay: no usage seen yet; it shows after the first response."
+			: "Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.", "info");
 	}
 	if (cmd === "reset") {
 		const state = () => resetStateLine(settings.resetWhen(), settings.resetFormat());
@@ -343,7 +352,7 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const parts = prefix.split(/\s+/);
 	const last = parts.pop() ?? "";
 	const head = parts.join(" ");
-	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]
+	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "refresh", "reset", "label", "keepalive", "hooks"]
 		: parts.length === 1 && parts[0] === "hooks" ? ["test", "edit"]
 		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
 		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]

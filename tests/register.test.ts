@@ -123,7 +123,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -149,9 +149,10 @@ test("registers the claude-relay command with a description and argument complet
 		assert.equal(typeof cmd.handler, "function");
 		assert.equal(typeof cmd.description, "string");
 		const labels = (items: any) => (items ?? []).map((i: any) => i.value);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["stats", "settings", "notify", "timing", "status", "reset", "label", "keepalive", "hooks"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("")), ["stats", "settings", "notify", "timing", "status", "refresh", "reset", "label", "keepalive", "hooks"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("status ")), ["status on", "status off"]);
 		assert.match(cmd.description, /status/);
+		assert.match(cmd.description, /refresh/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
 		assert.ok(/timing/.test(cmd.description) && /notify/.test(cmd.description) && /stats/.test(cmd.description));
 		assert.match(cmd.description, /keepalive/);
@@ -905,4 +906,142 @@ test("hooks edit without dialogs (text mode) warns how to edit the file by hand;
 		assert.deepEqual(await labels("hooks "), ["hooks test", "hooks edit"]);
 		assert.deepEqual(s.sent, []);
 	} finally { s.done(); }
+});
+
+// --- footer refresh: 60 s timer and /claude-relay refresh ---
+const RNOW = 1_800_000_000_000;
+const usageAt = () => ({ status: 200, headers: {
+	"anthropic-ratelimit-unified-status": "allowed",
+	"anthropic-ratelimit-unified-5h-utilization": "0.48", "anthropic-ratelimit-unified-5h-reset": String(RNOW / 1000 + 3600),
+	"anthropic-ratelimit-unified-7d-utilization": "0.73",
+} });
+const FRESH_LINE = (rel: string) => `Claude 5h 48% (resets in ${rel}) · 7d 73%`;
+
+function fakeTimers() {
+	const timers: { fn: () => void; ms: number; unrefd: boolean; cleared: boolean; unref(): void }[] = [];
+	return {
+		timers,
+		live: () => timers.filter((t) => !t.cleared),
+		api: {
+			setInterval: (fn: () => void, ms: number) => { const t = { fn, ms, unrefd: false, cleared: false, unref() { t.unrefd = true; } }; timers.push(t); return t; },
+			clearInterval: (t: any) => { t.cleared = true; },
+		},
+	};
+}
+function refreshSetup(file: string, extra: Record<string, unknown> = {}) {
+	const clock = { now: RNOW };
+	const ft = fakeTimers();
+	const s = statusSetup(file, { now: () => clock.now, timers: ft.api, ...extra });
+	return { ...s, clock, ft };
+}
+const tick = (ft: ReturnType<typeof fakeTimers>) => { for (const t of ft.live()) t.fn(); };
+
+test("session_start starts one 60 s unref'd timer that repaints the usage line with the current clock", async () => {
+	const t = tmpSettings();
+	try {
+		const { handlers, ctx, status, clock, ft } = refreshSetup(t.file);
+		assert.equal(ft.timers.length, 0, "no timer before the session starts");
+		await handlers.session_start({ type: "session_start" }, ctx);
+		assert.equal(ft.live().length, 1);
+		assert.equal(ft.live()[0].ms, 60_000);
+		assert.equal(ft.live()[0].unrefd, true);
+		handlers.after_provider_response(usageAt(), ctx);
+		assert.deepEqual(status.at(-1), ["claude-relay", FRESH_LINE("1h")]);
+		clock.now = RNOW + 30 * 60_000;
+		tick(ft);
+		assert.deepEqual(status.at(-1), ["claude-relay", FRESH_LINE("30m")]);
+		await handlers.session_start({ type: "session_start" }, ctx);
+		assert.equal(ft.live().length, 1, "a second session_start never leaves two timers");
+	} finally { t.done(); }
+});
+
+test("the timer never paints the login line: nothing before usage was seen, nothing while the usage line is off", async () => {
+	const t = tmpSettings();
+	try {
+		const { handlers, ctx, status, run, ft } = refreshSetup(t.file);
+		await handlers.session_start({ type: "session_start" }, ctx);
+		const afterStart = status.length;
+		assert.equal(afterStart, 1, "only the login line session_start shows");
+		tick(ft);
+		assert.equal(status.length, afterStart, "no usage seen: the tick paints nothing");
+		handlers.after_provider_response(usageAt(), ctx);
+		await run("status off");
+		const n = status.length;
+		tick(ft);
+		assert.equal(status.length, n, "usage line off: the tick paints nothing");
+		await run("status on");
+		const m = status.length;
+		tick(ft);
+		assert.equal(status.length, m + 1);
+		assert.match(status.at(-1)[1], /^Claude 5h 48%/);
+	} finally { t.done(); }
+});
+
+test("the timer repaints on the latest ctx seen and a stale ctx never throws out of the tick", async () => {
+	const t = tmpSettings();
+	try {
+		const { handlers, ctx, status, ft } = refreshSetup(t.file);
+		await handlers.session_start({ type: "session_start" }, ctx);
+		const later: any[] = [];
+		const ctx2 = { ui: { setStatus: (...a: any[]) => later.push(a) } };
+		handlers.after_provider_response(usageAt(), ctx2);
+		const n = status.length;
+		tick(ft);
+		assert.equal(later.length, 2);
+		assert.equal(status.length, n, "the earlier ctx is not painted any more");
+		let dead = false;
+		const stale = { get ui(): any { if (dead) throw new Error("This extension ctx is stale after session replacement or reload."); return { setStatus() {} }; } };
+		await handlers.session_start({ type: "session_start" }, stale);
+		handlers.after_provider_response(usageAt(), stale);
+		dead = true;
+		assert.doesNotThrow(() => tick(ft));
+	} finally { t.done(); }
+});
+
+test("session_shutdown clears the timer; a new factory run clears the previous run's timer; opted out registers none", async () => {
+	const t = tmpSettings();
+	try {
+		const a = refreshSetup(t.file);
+		await a.handlers.session_start({ type: "session_start" }, a.ctx);
+		assert.equal(a.ft.live().length, 1);
+		await a.handlers.session_shutdown({}, { sessionManager: { getSessionId: () => "s1" } });
+		assert.equal(a.ft.live().length, 0, "cleared at shutdown");
+
+		const b = refreshSetup(t.file);
+		await b.handlers.session_start({ type: "session_start" }, b.ctx);
+		assert.equal(b.ft.live().length, 1);
+		const c = refreshSetup(t.file); // /reload or /new: the factory runs again
+		assert.equal(b.ft.live().length, 0, "the previous factory run's timer is cleared");
+		await c.handlers.session_start({ type: "session_start" }, c.ctx);
+		assert.equal(c.ft.live().length, 1);
+
+		const ft = fakeTimers();
+		const off = fakePi();
+		registerRelay(off.pi, { piAi: piAi as any, env: { PI_CLAUDE_RELAY: "off" }, settingsFile: t.file, timers: ft.api } as any);
+		assert.equal(c.ft.live().length, 0, "even a run that registers nothing clears the previous timer");
+		assert.equal(ft.timers.length, 0);
+	} finally { t.done(); }
+});
+
+test("/claude-relay refresh repaints now with the current clock; with no usage seen it says so; while off it says so; extra words warn", async () => {
+	const t = tmpSettings();
+	try {
+		const { run, notes, status, handlers, ctx, clock } = refreshSetup(t.file);
+		await run("refresh");
+		assert.deepEqual(notes.splice(0), [["Claude relay: no usage seen yet; it shows after the first response.", "info"]]);
+		assert.deepEqual(status, []);
+		handlers.after_provider_response(usageAt(), ctx);
+		clock.now = RNOW + 45 * 60_000;
+		await run("refresh");
+		assert.deepEqual(status.at(-1), ["claude-relay", FRESH_LINE("15m")]);
+		assert.deepEqual(notes.splice(0), [["Claude relay: footer refreshed.", "info"]]);
+		await run("status off");
+		notes.length = 0;
+		const n = status.length;
+		await run("refresh");
+		assert.deepEqual(notes.splice(0), [["Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.", "info"]]);
+		assert.equal(status.length, n);
+		await run("refresh now");
+		assert.deepEqual(notes.splice(0), [[USAGE, "warning"]]);
+	} finally { t.done(); }
 });

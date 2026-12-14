@@ -29,6 +29,10 @@ export interface RegisterDeps {
 	settingsFile?: string;
 	/** Latency timing log; defaults to `<agent home>/claude-relay-timing.jsonl`. */
 	timingFile?: string;
+	/** Test seam: the clock of the footer's reset times; defaults to `Date.now`. */
+	now?: () => number;
+	/** Test seam: replaces the timer of the footer refresh (every {@link FOOTER_REFRESH_MS}); the handle may have `unref`. */
+	timers?: { setInterval(fn: () => void, ms: number): { unref?(): unknown } | unknown; clearInterval(handle: any): void };
 	/** Test seam: replaces the pi-tui loader of the `/claude-relay` menu. */
 	loadTuiLib?: () => Promise<TuiLib>;
 	/** Test seam: replaces the claude-backed session factory. `keepalive` is what a session needs to keep its prompt cache warm (the settings getter and the ping report sink). */
@@ -63,6 +67,10 @@ let current: Closable | undefined;
 /** Transcripts untouched for this long belong to a Pi that crashed or was killed: removed when the relay starts. */
 const STALE_TRANSCRIPT_MS = 7 * 24 * 60 * 60 * 1000;
 const exitHooked = new WeakSet<object>();
+/** How often the footer's usage line is repainted so its reset countdowns stay current without a turn. */
+export const FOOTER_REFRESH_MS = 60_000;
+/** Stops the footer timer of the most recent factory run; a new run (/reload, /new) stops its predecessor's. */
+let stopFooterTimer: (() => void) | undefined;
 
 /** Closes the previous factory run's sessions and makes `provider` the one closed at process exit; the exit listener is registered once per process. */
 export function adoptProvider(provider: Closable | undefined, proc: Pick<NodeJS.Process, "once"> = process) {
@@ -78,6 +86,8 @@ export function adoptProvider(provider: Closable | undefined, proc: Pick<NodeJS.
 
 /** Registers the relay over Pi's `anthropic` provider; returns undefined (registers nothing) when opted out. */
 export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "registerCommand">, deps: RegisterDeps) {
+	stopFooterTimer?.();
+	stopFooterTimer = undefined;
 	if (!relayEnabled(deps.env ?? process.env)) return undefined;
 	const env = deps.env ?? process.env;
 	const agentHome = env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -107,23 +117,39 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	// The login line (session start) and the usage line share one status id: the handler restores the login line when the usage switch goes off.
 	let lastLogin: Segment[] | undefined;
 	const showLogin = (ctx: any) => { lastLogin = showLoginStatus(ctx, lastLogin); };
-	const rateLimit = createRateLimitHandler({ notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
+	const rateLimit = createRateLimitHandler({ now: deps.now, notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
 	// Hooks (`hooks.quotaLimit`): an exhausted quota is remembered from the response headers and its Pi commands run once Pi is idle.
 	const hooks = createHooks({
 		hooks: () => settings.hooks(),
 		send: (text) => (pi as any).sendUserMessage(text, { expandPromptTemplates: true }),
 		emit: (name, data) => (pi as any).events?.emit?.(name, data),
 	});
+	// The footer timer repaints the usage line (never the login line) on the latest ctx seen; a stale ctx must never throw out of it.
+	const timers = deps.timers ?? { setInterval: (fn: () => void, ms: number) => setInterval(fn, ms), clearInterval: (h: any) => clearInterval(h) };
+	let latestCtx: any;
+	let footerTimer: unknown;
+	const stopTimer = () => {
+		if (footerTimer === undefined) return;
+		try { timers.clearInterval(footerTimer); } catch { /* ignore */ }
+		footerTimer = undefined;
+	};
+	const startTimer = () => {
+		stopTimer();
+		footerTimer = timers.setInterval(() => { try { rateLimit.repaint(latestCtx); } catch { /* a stale ctx or UI problem never breaks Pi */ } }, FOOTER_REFRESH_MS);
+		try { (footerTimer as any)?.unref?.(); } catch { /* ignore */ }
+		stopFooterTimer = stopTimer;
+	};
 	pi.on("after_provider_response", ((event: any, ctx: any) => {
+		latestCtx = ctx;
 		rateLimit(event, ctx);
 		try { hooks.observe(event?.headers); } catch { /* hooks must never break a turn */ }
 	}) as any);
 	pi.on("agent_settled" as any, ((_event: any, ctx: any) => { try { hooks.settled(ctx); } catch { /* ignore */ } }) as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
+		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
-			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks);
+			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks, () => rateLimit.repaint(ctx as any));
 			const word = args.trim().toLowerCase();
 			const editHooksNow = () => editHooks(ctx as any, { settings, preview: (h) => hooks.preview(h), file: settingsFile });
 			// No arguments: the stats, exactly as `/claude-relay stats`.
@@ -142,9 +168,13 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	pi.on("session_start", (_event, ctx) => {
 		// Only Pi's own session ids keep a claude process alive; compaction and summaries use throwaway ids.
 		try { const id = ctx?.sessionManager?.getSessionId?.(); if (id) provider.keepSession(id); } catch { /* ignore */ }
+		latestCtx = ctx;
 		showLogin(ctx);
+		startTimer();
 	});
 	pi.on("session_shutdown", async (_event, ctx) => {
+		stopTimer();
+		latestCtx = undefined;
 		await provider.closeSession(ctx.sessionManager.getSessionId());
 	});
 	return provider;

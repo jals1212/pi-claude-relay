@@ -67,7 +67,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 - **Hooks**, the number of configured hooks; Enter closes the menu and opens the [hooks editor](#hooks-editor),
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
-`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu (`hooks edit` needs Pi's dialogs and otherwise warns). The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
+`/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `refresh`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu (`hooks edit` needs Pi's dialogs and otherwise warns). The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
 
 ### Settings file
 
@@ -120,7 +120,10 @@ After each response the footer shows your Claude usage and when each window rese
 /claude-relay status         # show the current state
 /claude-relay status off     # hide the usage; the footer shows the login line instead (✓ Claude relay · subscription)
 /claude-relay status on      # show it again (the last usage seen at once, otherwise after the next response)
+/claude-relay refresh        # repaint the usage line now, with the reset times counted from this moment
 ```
+
+**Refresh.** The reset times stay current without a turn: about every 60 seconds the relay repaints the usage line from the last usage it saw, counting the reset times from the current time (the percentages stay those of the last response). It repaints only when usage was seen and **Usage in status bar** is on, and never touches the login line. The timer stops when the session shuts down and when Pi reloads the extension (`/reload`, `/new`), and it never keeps Pi's process alive. `/claude-relay refresh` does the same repaint on demand; with no usage seen yet it says so (`Claude relay: no usage seen yet; it shows after the first response.`), and with the usage line off it says that instead.
 
 The change applies immediately, without restarting Pi. It is saved per Pi space in `<agent home>/claude-relay-settings.json` (`{ "status": { "usage": false } }`); a missing or unreadable file or field means on, and `notify`, `timing` and unknown keys are kept. Only the footer is affected: the usage warning and limit pop-ups (see [Notifications](#notifications)) and Pi's automatic retries stay the same.
 
