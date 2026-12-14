@@ -99,6 +99,13 @@ const SHORTCUT_SYMBOLS = "`-=[]\\;',./!@#$%^&*()_+|~{}:<>?";
 const isShortcutKey = (k: string) => /^[a-z0-9]$/.test(k) || /^f([1-9]|1[0-2])$/.test(k) || SHORTCUT_NAMED_KEYS.includes(k) || (k.length === 1 && SHORTCUT_SYMBOLS.includes(k));
 const isFunctionKey = (k: string) => /^f([1-9]|1[0-2])$/.test(k);
 
+/** Splits a key id on "+" into modifiers then the key. A trailing "+" is the plus key itself: "+" → ["+"], "ctrl++" → ["ctrl", "+"]. */
+function splitKeyId(text: string): string[] {
+	if (text === "+") return ["+"];
+	if (text.endsWith("++")) return [...text.slice(0, -2).split("+"), "+"];
+	return text.split("+");
+}
+
 /**
  * Checks a key id the way Pi writes them (`ctrl+r`, `alt+shift+x`, `f6`; modifiers ctrl, shift, alt, super) and returns its canonical form: lowercase
  * (except `pageUp` / `pageDown`), modifiers in the order ctrl, shift, alt, super. A shortcut needs ctrl, alt or super (shift alone would hijack typing),
@@ -107,8 +114,7 @@ const isFunctionKey = (k: string) => /^f([1-9]|1[0-2])$/.test(k);
 export function normalizeShortcut(input: string): { ok: true; key: string } | { ok: false; reason: string } {
 	const text = typeof input === "string" ? input.trim().toLowerCase() : "";
 	if (!text) return { ok: false, reason: "The key is empty." };
-	// A trailing "+" is the plus key itself ("ctrl++").
-	const parts = text === "+" ? ["+"] : text.endsWith("++") ? [...text.slice(0, -2).split("+"), "+"] : text.split("+");
+	const parts = splitKeyId(text);
 	if (parts.some((p) => p === "")) return { ok: false, reason: `"${input.trim()}" is not a key Pi can bind: a key is missing.` };
 	const key = parts.pop()!;
 	const mods = new Set<string>();

@@ -38,7 +38,7 @@ class FakeSettingsList implements StandardList {
 	}
 }
 
-function rig(opts: { stock?: boolean; hint?: boolean } = {}) {
+function rig(opts: { stock?: boolean; hint?: boolean; index?: unknown } = {}) {
 	const saves: [string, string][] = [];
 	let cancels = 0;
 	const subLog: string[] = [];
@@ -50,7 +50,7 @@ function rig(opts: { stock?: boolean; hint?: boolean } = {}) {
 	let list!: FakeSettingsList;
 	const menu = createStandardMenu({
 		items,
-		createList: (v, onChange, onCancel) => { list = new FakeSettingsList(v, 10, "T", onChange, onCancel); if (opts.stock) Object.defineProperty(list, "selectedIndex", { get: () => undefined }); return list; },
+		createList: (v, onChange, onCancel) => { list = new FakeSettingsList(v, 10, "T", onChange, onCancel); if (opts.stock) Object.defineProperty(list, "selectedIndex", { get: () => undefined }); if ("index" in opts) Object.defineProperty(list, "selectedIndex", { get: () => opts.index }); return list; },
 		onSave: (id, value) => saves.push([id, value]),
 		onCancel: () => cancels++,
 		hint: opts.hint ? (t) => `[${t}]` : undefined,
@@ -211,4 +211,13 @@ test("a list without a readable selection runs stock: every change is saved at o
 
 test("the viewport-input flag of the list is exposed", () => {
 	assert.equal(rig().menu.capturesViewportInput, true);
+});
+
+test("a selection that is not a valid index (non-integer, negative, past the end) runs stock too: Space and Enter are never swallowed", () => {
+	for (const index of [0.5, -1, 99, Number.NaN]) {
+		const r = rig({ index });
+		r.menu.handleInput(" ");
+		assert.deepEqual(r.saves, [["a", "off"]], String(index));
+		assert.deepEqual(r.menu.pending(), {}, String(index));
+	}
 });

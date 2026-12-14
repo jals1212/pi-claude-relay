@@ -159,15 +159,15 @@ export function describeRateLimitHeaders(headers: Record<string, string>, nowMs 
 
 interface UiLike { setStatus?(id: string, text: string | undefined): void; notify?(message: string, type?: "info" | "warning" | "error"): void; readonly theme?: unknown }
 
+/** What `repaint` did: painted the usage line, had no usage to paint yet, or found the usage line switched off. */
+export type RepaintResult = "painted" | "no-usage" | "usage-off";
+
 /**
  * `after_provider_response` handler: footer on every response carrying Anthropic unified headers (unless `usageStatus` is off), notify on state changes
  * (each pop-up kind can be switched off on its own; the footer switch does not affect them).
  * The last usage seen is kept even while the footer is off (its reset times are recomputed on refresh); `refresh(ctx)` re-applies the footer after the switch changed (`repaint(ctx)` only re-paints the usage line, for the footer's timer and `/claude-relay refresh`):
  * usage on and one seen → that usage; otherwise `login(ctx)` puts the login line back (the line session start shows under the same status id).
  */
-/** What `repaint` did: painted the usage line, had no usage to paint yet, or found the usage line switched off. */
-export type RepaintResult = "painted" | "no-usage" | "usage-off";
-
 export function createRateLimitHandler(opts: { now?: () => number; notifications?: () => { warning: boolean; limit: boolean }; usageStatus?: () => boolean; reset?: () => ResetOptions; statusLabel?: () => StatusLabel; login?: (ctx: { ui?: UiLike }) => void } = {}) {
 	let lastNotified: string | undefined;
 	let lastHeaders: Record<string, string> | undefined;

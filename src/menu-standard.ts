@@ -17,7 +17,7 @@
 //   component = { render: (w) => menu.render(w), invalidate: () => menu.invalidate(), handleInput: (d) => menu.handleInput(d), handleMouse: (e) => menu.handleMouse(e) }
 //
 // Private state relied on: the list's `selectedIndex` (a TypeScript-private field of pi-tui's SettingsList, present at runtime in 1.8.0), read
-// only to learn which item Enter/Space act on. When it is not a number the wrapper falls back to the stock behavior: every key goes to the
+// only to learn which item Enter/Space act on. When it is not a valid index (an integer within the items) the wrapper falls back to the stock behavior: every key goes to the
 // list and every change it reports is saved at once (the old Enter-or-Space-cycles-and-saves), so a pi-tui change degrades, never breaks.
 
 /** An item as `SettingsList` takes it. `currentValue` must be one of `values` for a values item. */
@@ -61,6 +61,8 @@ export interface StandardMenuOptions<I extends StandardItem = StandardItem> {
 }
 
 export const PENDING_MARK = " (Enter to save)";
+/** Text pi-tui's SettingsList puts in its own hint row ("enter/space to change · escape to cancel"); the row holding it is the one replaced by `hint`. If pi-tui rewords it, the list's hint simply stays. */
+export const STOCK_HINT_MARKER = "to change";
 export const STANDARD_HINT = "  ↑↓ move · space change · enter save or open · esc cancel";
 
 export interface StandardMenu {
@@ -82,11 +84,13 @@ export function createStandardMenu<I extends StandardItem>(o: StandardMenuOption
 	let inSubmenu = false;
 	// A list we cannot read the selection of runs stock: `selected()` is undefined and changes save at once.
 	let list!: StandardList;
-	const selected = (): I | undefined => {
+	/** The list's selection when it is a valid index into the items, else undefined (then the wrapper runs stock). */
+	const selectedIndex = (): number | undefined => {
 		const i = list?.selectedIndex;
-		return typeof i === "number" && Number.isInteger(i) ? view[i] : undefined;
+		return typeof i === "number" && Number.isInteger(i) && i >= 0 && i < view.length ? i : undefined;
 	};
-	const known = () => typeof list?.selectedIndex === "number";
+	const known = () => selectedIndex() !== undefined;
+	const selected = (): I | undefined => { const i = selectedIndex(); return i === undefined ? undefined : view[i]; };
 
 	const view: I[] = o.items.map((item) => {
 		saved.set(item.id, item.currentValue);
@@ -125,19 +129,26 @@ export function createStandardMenu<I extends StandardItem>(o: StandardMenuOption
 	const onCancel = () => { discard(); o.onCancel(); };
 	list = o.createList(view, onChange, onCancel);
 
+	/**
+	 * Runs `draw` with each pending item's `currentValue` set to "<value> (Enter to save)", then restores the plain values, even if `draw` throws.
+	 * The list draws the row from `currentValue` and offers no other way to decorate it; the stored value must stay plain between renders
+	 * because the list cycles by `values.indexOf(currentValue)`.
+	 */
+	const withPendingMarks = <T>(draw: () => T): T => {
+		const restore: [I, string][] = [];
+		for (const [id, value] of pending) { const item = byId(id); if (item) { restore.push([item, item.currentValue]); item.currentValue = value + mark; } }
+		try { return draw(); } finally { for (const [item, value] of restore) item.currentValue = value; }
+	};
+
 	const hintLine = (): string | undefined => (o.hint === undefined ? undefined : typeof o.hint === "string" ? o.hint : o.hint(STANDARD_HINT));
 
 	return {
 		get capturesViewportInput() { return list.capturesViewportInput; },
 		render(width) {
-			// The mark is added for the render only: the list cycles by `values.indexOf(currentValue)`, so the stored value stays plain.
-			const shown: [I, string][] = [];
-			for (const [id, value] of pending) { const item = byId(id); if (item) { shown.push([item, item.currentValue]); item.currentValue = value + mark; } }
-			let lines: string[];
-			try { lines = [...list.render(width)]; } finally { for (const [item, value] of shown) item.currentValue = value; }
+			const lines = withPendingMarks(() => [...list.render(width)]);
 			const hint = hintLine();
 			if (hint !== undefined) {
-				for (let i = lines.length - 1; i >= 0; i--) if (lines[i].includes("to change")) { lines[i] = hint; break; }
+				for (let i = lines.length - 1; i >= 0; i--) if (lines[i].includes(STOCK_HINT_MARKER)) { lines[i] = hint; break; }
 			}
 			return lines;
 		},
