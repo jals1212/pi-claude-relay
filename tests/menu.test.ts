@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyMenuChange, canOpenMenu, menuItems, openRelayMenu, MENU_IDS, type MenuItem, type TuiLib } from "../src/menu.ts";
@@ -387,5 +387,182 @@ test("openRelayMenu: Enter on 'Hooks' closes the menu first, then opens the hook
 		FakeList.last.items.find((i) => i.id === MENU_IDS.hooks)!.submenu!("none", () => {});
 		assert.equal(await bad, true);
 		assert.ok(component);
+	} finally { r.done(); }
+});
+
+// --- shortcut items (shortcuts.refresh / shortcuts.status) ---
+/** A fake pi-tui key parser: the "data" a test sends is already the key id; a "REL:" prefix marks a key-release event. */
+const keys = { parseKey: (d: string) => (d === "?" ? undefined : d.replace(/^REL:/, "")), isKeyRelease: (d: string) => d.startsWith("REL:") };
+const shortcutItem = (r: ReturnType<typeof rig>, id: string, withKeys: Partial<typeof keys> | undefined = keys) => menuItems({ ...r.deps, notify: (m: string, t?: string) => r.notes.push([m, t]) }, truncate, undefined, withKeys).find((i) => i.id === id)!;
+const open = (r: ReturnType<typeof rig>, id: string, withKeys: Partial<typeof keys> | undefined = keys) => {
+	const item = shortcutItem(r, id, withKeys);
+	const dones: (string | undefined)[] = [];
+	const view = item.submenu!(item.currentValue, (v) => dones.push(v));
+	return { view, dones, text: (w = 120) => view.render(w).join("\n") };
+};
+
+test("menu: 'Refresh shortcut' and 'Status bar shortcut' come after the label and before timing, showing the key or none; the other items keep their order", () => {
+	const r = rig();
+	try {
+		let items = menuItems(r.deps, truncate);
+		assert.equal(MENU_IDS.refreshShortcut, "shortcuts.refresh");
+		assert.equal(MENU_IDS.statusShortcut, "shortcuts.status");
+		assert.deepEqual(items.map((i) => i.id), [MENU_IDS.warning, MENU_IDS.limit, MENU_IDS.usage, MENU_IDS.resetWhen, MENU_IDS.resetFormat, MENU_IDS.resetShow, MENU_IDS.label, MENU_IDS.refreshShortcut, MENU_IDS.statusShortcut, MENU_IDS.timing, MENU_IDS.keepalive, MENU_IDS.stats]);
+		const [a, b] = [MENU_IDS.refreshShortcut, MENU_IDS.statusShortcut].map((id) => items.find((i) => i.id === id)!);
+		assert.deepEqual([a.label, a.currentValue, a.values, typeof a.submenu], ["Refresh shortcut", "none", undefined, "function"]);
+		assert.deepEqual([b.label, b.currentValue, b.values, typeof b.submenu], ["Status bar shortcut", "none", undefined, "function"]);
+		assert.match(a.description ?? "", /\/reload/);
+		r.settings.setShortcut("refresh", "ctrl+r");
+		r.settings.setShortcut("status", "f6");
+		items = menuItems(r.deps, truncate);
+		assert.deepEqual(items.filter((i) => i.id.startsWith("shortcuts.")).map((i) => i.currentValue), ["ctrl+r", "f6"]);
+	} finally { r.done(); }
+});
+
+test("shortcut screen asks for the key combination and how to cancel or clear; lines fit the width", () => {
+	const r = rig();
+	try {
+		const refresh = open(r, MENU_IDS.refreshShortcut);
+		assert.ok(refresh.text().includes("Press the key combination for refresh (Esc cancels, Backspace or Delete clears)"));
+		assert.ok(open(r, MENU_IDS.statusShortcut).text().includes("Press the key combination for status bar (Esc cancels, Backspace or Delete clears)"));
+		assert.ok(refresh.view.render(20).every((l) => l.length <= 20));
+	} finally { r.done(); }
+});
+
+test("a valid key is saved through Settings, the screen closes with that key and a notice says to /reload; the other action is untouched", () => {
+	const r = rig();
+	try {
+		r.settings.setShortcut("status", "f6");
+		const s = open(r, MENU_IDS.refreshShortcut);
+		s.view.handleInput("ctrl+r");
+		assert.deepEqual(s.dones, ["ctrl+r"]);
+		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { shortcuts: { status: "f6", refresh: "ctrl+r" } });
+		assert.deepEqual(r.notes, [["Claude relay refresh shortcut: ctrl+r. Run /reload to apply it.", "info"]]);
+		const t = open(r, MENU_IDS.statusShortcut);
+		t.view.handleInput("alt+shift+x");
+		assert.deepEqual(t.dones, ["shift+alt+x"], "the canonical form of the pressed combination");
+		assert.deepEqual(createSettings(r.file).shortcuts(), { refresh: "ctrl+r", status: "shift+alt+x" });
+		assert.deepEqual(r.notes.at(-1), ["Claude relay status bar shortcut: shift+alt+x. Run /reload to apply it.", "info"]);
+	} finally { r.done(); }
+});
+
+test("key-release events are ignored; Escape cancels without a change or a notice", () => {
+	const r = rig();
+	try {
+		r.settings.setShortcut("refresh", "ctrl+r");
+		const before = readFileSync(r.file, "utf8");
+		const s = open(r, MENU_IDS.refreshShortcut);
+		s.view.handleInput("REL:ctrl+x");
+		s.view.handleInput("REL:escape");
+		assert.deepEqual(s.dones, []);
+		s.view.handleInput("escape");
+		assert.deepEqual(s.dones, [undefined]);
+		assert.equal(s.dones.length, 1);
+		assert.equal(readFileSync(r.file, "utf8"), before);
+		assert.deepEqual(r.notes, []);
+	} finally { r.done(); }
+});
+
+test("Backspace or Delete clears the shortcut (removes the key) and says so; clearing an unassigned one changes nothing", () => {
+	const r = rig();
+	try {
+		r.settings.setShortcut("refresh", "ctrl+r");
+		r.settings.setShortcut("status", "f6");
+		const s = open(r, MENU_IDS.refreshShortcut);
+		s.view.handleInput("backspace");
+		assert.deepEqual(s.dones, ["none"]);
+		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { shortcuts: { status: "f6" } });
+		assert.deepEqual(r.notes, [["Claude relay refresh shortcut: none. Run /reload to apply it.", "info"]]);
+		const t = open(r, MENU_IDS.statusShortcut);
+		t.view.handleInput("delete");
+		assert.deepEqual(t.dones, ["none"]);
+		assert.deepEqual(createSettings(r.file).shortcuts(), {});
+		r.notes.length = 0;
+		const before = readFileSync(r.file, "utf8");
+		const u = open(r, MENU_IDS.refreshShortcut);
+		u.view.handleInput("backspace");
+		assert.deepEqual(u.dones, [undefined], "nothing to clear: unchanged");
+		assert.equal(readFileSync(r.file, "utf8"), before);
+		assert.deepEqual(r.notes, []);
+	} finally { r.done(); }
+});
+
+test("an invalid key shows the reason on the screen, saves nothing and waits for another key; a later valid key is saved", () => {
+	const r = rig();
+	try {
+		const s = open(r, MENU_IDS.refreshShortcut);
+		s.view.handleInput("r");
+		assert.ok(s.text().includes("needs ctrl, alt or super"), s.text());
+		s.view.handleInput("shift+r");
+		s.view.handleInput("?");
+		assert.ok(s.text().includes("not recognized"), s.text());
+		assert.deepEqual(s.dones, []);
+		assert.equal(existsSync(r.file), false);
+		assert.deepEqual(r.notes, []);
+		assert.ok(s.text().includes("Press the key combination"), "the prompt stays");
+		s.view.handleInput("f5");
+		assert.deepEqual(s.dones, ["f5"]);
+		assert.deepEqual(createSettings(r.file).shortcuts(), { refresh: "f5" });
+	} finally { r.done(); }
+});
+
+test("a key already used by the other action is refused with a message and changes nothing", () => {
+	const r = rig();
+	try {
+		r.settings.setShortcut("status", "ctrl+s");
+		const before = readFileSync(r.file, "utf8");
+		const s = open(r, MENU_IDS.refreshShortcut);
+		s.view.handleInput("CTRL+S");
+		assert.ok(s.text().includes("already used by the status bar shortcut"), s.text());
+		assert.deepEqual(s.dones, []);
+		assert.equal(readFileSync(r.file, "utf8"), before);
+		assert.deepEqual(r.notes, []);
+		const t = open(r, MENU_IDS.statusShortcut);
+		t.view.handleInput("ctrl+s");
+		assert.deepEqual(t.dones, [undefined], "re-pressing the key already assigned to this action is no change");
+		assert.equal(readFileSync(r.file, "utf8"), before);
+	} finally { r.done(); }
+});
+
+test("a failed save warns instead of promising a /reload", () => {
+	const r = rig();
+	try {
+		const settings = { ...r.settings, setShortcut: () => false } as any;
+		const item = menuItems({ ...r.deps, settings, notify: (m: string, t?: string) => r.notes.push([m, t]) }, truncate, undefined, keys).find((i) => i.id === MENU_IDS.refreshShortcut)!;
+		const dones: any[] = [];
+		item.submenu!("none", (v) => dones.push(v)).handleInput("ctrl+r");
+		assert.deepEqual(r.notes, [["Could not save the shortcut; it will not apply after /reload.", "warning"]]);
+		assert.deepEqual(dones, ["ctrl+r"]);
+	} finally { r.done(); }
+});
+
+test("without parseKey the screen says it cannot capture keys and any key goes back; a throwing notifier never breaks the screen", () => {
+	const r = rig();
+	try {
+		const s = open(r, MENU_IDS.refreshShortcut, {});
+		assert.ok(s.text().includes("cannot capture keys"), s.text());
+		s.view.handleInput("ctrl+r");
+		assert.deepEqual(s.dones, [undefined]);
+		assert.equal(existsSync(r.file), false);
+		const item = menuItems({ ...r.deps, notify: () => { throw new Error("ui"); } }, truncate, undefined, keys).find((i) => i.id === MENU_IDS.refreshShortcut)!;
+		const dones: any[] = [];
+		assert.doesNotThrow(() => item.submenu!("none", (v) => dones.push(v)).handleInput("ctrl+r"));
+		assert.deepEqual(dones, ["ctrl+r"]);
+	} finally { r.done(); }
+});
+
+test("openRelayMenu wires the shortcut screens to pi-tui's key parser and the UI notifier; the list's own onChange does not save a shortcut again", async () => {
+	const r = rig();
+	try {
+		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => ({ ...lib, ...keys }) });
+		const item = FakeList.last.items.find((i) => i.id === MENU_IDS.refreshShortcut)!;
+		const dones: any[] = [];
+		item.submenu!("none", (v) => dones.push(v)).handleInput("alt+r");
+		assert.deepEqual(dones, ["alt+r"]);
+		assert.deepEqual(createSettings(r.file).shortcuts(), { refresh: "alt+r" });
+		assert.deepEqual(r.notes, [["Claude relay refresh shortcut: alt+r. Run /reload to apply it.", "info"]]);
+		FakeList.last.onChange(MENU_IDS.refreshShortcut, "alt+r");
+		assert.deepEqual(r.notes.length, 1, "no second notice or save");
+		assert.deepEqual(createSettings(r.file).shortcuts(), { refresh: "alt+r" });
 	} finally { r.done(); }
 });

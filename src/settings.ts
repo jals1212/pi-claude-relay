@@ -87,6 +87,54 @@ function toStatusLabel(raw: Record<string, unknown>): StatusLabel {
 	return isStatusLabel(s.label) ? s.label : "claude";
 }
 
+/** The two actions that can have a keyboard shortcut: repaint the usage line now, and switch "Usage in status bar". */
+export type ShortcutAction = "refresh" | "status";
+export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = ["refresh", "status"];
+/** The assigned shortcuts (canonical key ids, see {@link normalizeShortcut}); an action without a key is unassigned. */
+export type ShortcutSettings = Partial<Record<ShortcutAction, string>>;
+
+const SHORTCUT_MODIFIERS = ["ctrl", "shift", "alt", "super"] as const;
+const SHORTCUT_NAMED_KEYS = ["escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear", "home", "end", "pageup", "pagedown", "up", "down", "left", "right"];
+const SHORTCUT_SYMBOLS = "`-=[]\\;',./!@#$%^&*()_+|~{}:<>?";
+const isShortcutKey = (k: string) => /^[a-z0-9]$/.test(k) || /^f([1-9]|1[0-2])$/.test(k) || SHORTCUT_NAMED_KEYS.includes(k) || (k.length === 1 && SHORTCUT_SYMBOLS.includes(k));
+const isFunctionKey = (k: string) => /^f([1-9]|1[0-2])$/.test(k);
+
+/**
+ * Checks a key id the way Pi writes them (`ctrl+r`, `alt+shift+x`, `f6`; modifiers ctrl, shift, alt, super) and returns its canonical form: lowercase
+ * (except `pageUp` / `pageDown`), modifiers in the order ctrl, shift, alt, super. A shortcut needs ctrl, alt or super (shift alone would hijack typing),
+ * unless it is a function key f1-f12. Input is case-insensitive; a modifier twice or an unknown key is rejected with the reason.
+ */
+export function normalizeShortcut(input: string): { ok: true; key: string } | { ok: false; reason: string } {
+	const text = typeof input === "string" ? input.trim().toLowerCase() : "";
+	if (!text) return { ok: false, reason: "The key is empty." };
+	// A trailing "+" is the plus key itself ("ctrl++").
+	const parts = text === "+" ? ["+"] : text.endsWith("++") ? [...text.slice(0, -2).split("+"), "+"] : text.split("+");
+	if (parts.some((p) => p === "")) return { ok: false, reason: `"${input.trim()}" is not a key Pi can bind: a key is missing.` };
+	const key = parts.pop()!;
+	const mods = new Set<string>();
+	for (const m of parts) {
+		if (!(SHORTCUT_MODIFIERS as readonly string[]).includes(m)) return { ok: false, reason: `"${input.trim()}" is not a key Pi can bind: unknown modifier "${m}".` };
+		if (mods.has(m)) return { ok: false, reason: `"${input.trim()}" is not a key Pi can bind: modifier ${m} given twice.` };
+		mods.add(m);
+	}
+	if (!isShortcutKey(key)) return { ok: false, reason: `"${input.trim()}" is not a key Pi can bind: "${key}" is not a key.` };
+	if (!isFunctionKey(key) && !mods.has("ctrl") && !mods.has("alt") && !mods.has("super")) return { ok: false, reason: "A shortcut needs ctrl, alt or super (or an f1-f12 key)." };
+	const name = key === "pageup" ? "pageUp" : key === "pagedown" ? "pageDown" : key;
+	return { ok: true, key: [...SHORTCUT_MODIFIERS.filter((m) => mods.has(m)), name].join("+") };
+}
+
+/** Unassigned by default: a missing, unreadable or invalid `shortcuts.refresh` / `shortcuts.status` is ignored. */
+function toShortcuts(raw: Record<string, unknown>): ShortcutSettings {
+	const s = isObj(raw.shortcuts) ? raw.shortcuts : {};
+	const out: ShortcutSettings = {};
+	for (const action of SHORTCUT_ACTIONS) {
+		const v = s[action];
+		const n = typeof v === "string" ? normalizeShortcut(v) : undefined;
+		if (n?.ok) out[action] = n.key;
+	}
+	return out;
+}
+
 /** Cache keepalive: pings that keep claude's prompt cache warm while a Pi session is idle. Off by default. */
 export interface KeepaliveSettings {
 	enabled: boolean;
@@ -147,6 +195,10 @@ export interface Settings {
 	statusLabel(): StatusLabel;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setStatusLabel(label: StatusLabel): boolean;
+	/** The assigned keyboard shortcuts (`shortcuts.refresh`, `shortcuts.status`; a copy, none by default). Read when the extension loads: a change applies after `/reload`. */
+	shortcuts(): ShortcutSettings;
+	/** Assigns (a key id, normalized with {@link normalizeShortcut}) or clears (`undefined`) the shortcut of an action. An invalid key returns false and changes nothing. Updates the in-memory value and persists; returns false when the file could not be written. */
+	setShortcut(action: ShortcutAction, key: string | undefined): boolean;
 	/** The configured hooks (`hooks.quotaLimit`; a copy, empty by default). Read on every settle; a hand edit of the file applies after a restart or `/reload`. */
 	hooks(): HookSettings;
 	/**
@@ -181,6 +233,7 @@ export function createSettings(file: string): Settings {
 	let resetFormat = toResetFormat(loaded);
 	let resetShow = toResetShow(loaded);
 	let statusLabel = toStatusLabel(loaded);
+	let shortcuts = toShortcuts(loaded);
 	let hooks = toHooks(loaded);
 	/**
 	 * Re-reads the file (another Pi process may have changed another switch) and writes `change(raw)` over it, keeping every other key.
@@ -264,6 +317,23 @@ export function createSettings(file: string): Settings {
 				(merged) => { statusLabel = toStatusLabel(merged); },
 			);
 		},
+		shortcuts: () => ({ ...shortcuts }),
+		setShortcut(action, key) {
+			const n = key === undefined ? undefined : normalizeShortcut(key);
+			if (n && !n.ok) return false;
+			const value = n?.key;
+			shortcuts = { ...shortcuts };
+			if (value === undefined) delete shortcuts[action]; else shortcuts[action] = value;
+			return persist(
+				(raw) => {
+					const block = { ...(isObj(raw.shortcuts) ? raw.shortcuts : {}) };
+					if (value === undefined) delete block[action]; else block[action] = value;
+					const { shortcuts: _old, ...rest } = raw;
+					return Object.keys(block).length ? { ...rest, shortcuts: block } : rest;
+				},
+				(merged) => { shortcuts = { ...shortcuts, [action]: toShortcuts(merged)[action] }; if (shortcuts[action] === undefined) delete shortcuts[action]; },
+			);
+		},
 		hooks: () => ({ quotaLimit: hooks.quotaLimit.map((h) => ({ ...h })), ignored: hooks.ignored }),
 		setHooks(update) {
 			const apply = (current: QuotaHook[]) => (typeof update === "function" ? update(current.map((h) => ({ ...h }))) : update)?.map((h) => ({ ...h }));
@@ -295,6 +365,11 @@ export const resetStateLine = (when: ResetWhen, format: ResetFormat, show: Reset
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
 export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+
+/** What `/claude-relay refresh` (and the refresh shortcut, when it has something to say) tells for each result of repainting the usage line. */
+export const refreshMessage = (result: "painted" | "no-usage" | "usage-off") => result === "painted" ? "Claude relay: footer refreshed."
+	: result === "no-usage" ? "Claude relay: no usage seen yet; it shows after the first response."
+	: "Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
@@ -334,9 +409,7 @@ export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi |
 		if (!refresh || kind !== undefined) return say(COMMAND_USAGE, "warning");
 		let result: ReturnType<typeof refresh>;
 		try { result = refresh(); } catch { return; /* the footer must never break a command */ }
-		return say(result === "painted" ? "Claude relay: footer refreshed."
-			: result === "no-usage" ? "Claude relay: no usage seen yet; it shows after the first response."
-			: "Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.", "info");
+		return say(refreshMessage(result), "info");
 	}
 	if (cmd === "reset") {
 		const state = () => resetStateLine(settings.resetWhen(), settings.resetFormat(), settings.resetShow());

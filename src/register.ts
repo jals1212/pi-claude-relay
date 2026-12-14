@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { COMMAND_USAGE, createSettings, relayArgumentCompletions, runRelayCommand } from "./settings.ts";
+import { COMMAND_USAGE, createSettings, refreshMessage, relayArgumentCompletions, runRelayCommand, SHORTCUT_ACTIONS, usageStatusStateLine, type ShortcutAction } from "./settings.ts";
 import { createTiming } from "./timing.ts";
 import { openRelayMenu, type TuiLib } from "./menu.ts";
 import { API, PROVIDER, providerConfig, relayEnabled } from "./config.ts";
@@ -85,7 +85,7 @@ export function adoptProvider(provider: Closable | undefined, proc: Pick<NodeJS.
 }
 
 /** Registers the relay over Pi's `anthropic` provider; returns undefined (registers nothing) when opted out. */
-export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "registerCommand">, deps: RegisterDeps) {
+export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "registerCommand"> & Partial<Pick<ExtensionAPI, "registerShortcut">>, deps: RegisterDeps) {
 	stopFooterTimer?.();
 	stopFooterTimer = undefined;
 	if (!relayEnabled(deps.env ?? process.env)) return undefined;
@@ -165,6 +165,40 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 			run(args);
 		},
 	});
+	// Keyboard shortcuts (`shortcuts.refresh` / `shortcuts.status`, unassigned by default): registered once at load, so a change made in the menu applies after /reload.
+	// A handler never throws into Pi: a stale ctx or a UI problem is swallowed.
+	const say = (ctx: any, message: string, type: "info" | "warning") => { try { ctx?.ui?.notify?.(message, type); } catch { /* ignore */ } };
+	const shortcutHandlers: Record<ShortcutAction, { description: string; handler: (ctx: any) => void }> = {
+		refresh: {
+			description: "Claude relay refresh: repaint the usage line in the footer now",
+			handler: (ctx) => {
+				try {
+					const result = rateLimit.repaint(ctx);
+					if (result !== "painted") say(ctx, refreshMessage(result), "info");
+				} catch { /* a stale ctx or UI problem never breaks Pi */ }
+			},
+		},
+		status: {
+			description: "Claude relay status: switch the usage in the status bar on or off",
+			handler: (ctx) => {
+				try {
+					const saved = settings.setUsageStatus(!settings.usageStatus());
+					try { rateLimit.refresh(ctx); } catch { /* the footer must never break Pi */ }
+					say(ctx, usageStatusStateLine(settings.usageStatus()), "info");
+					if (!saved) say(ctx, "Could not save the setting; it applies until Pi restarts.", "warning");
+				} catch { /* never breaks Pi */ }
+			},
+		},
+	};
+	const taken = new Set<string>();
+	const assigned = settings.shortcuts();
+	for (const action of SHORTCUT_ACTIONS) {
+		const key = assigned[action];
+		// Both actions on one key (a hand-edited file): the first one keeps it.
+		if (!key || taken.has(key) || typeof pi.registerShortcut !== "function") continue;
+		taken.add(key);
+		try { pi.registerShortcut(key as any, shortcutHandlers[action]); } catch { /* a key Pi refuses never stops the relay from loading */ }
+	}
 	pi.on("session_start", (_event, ctx) => {
 		// Only Pi's own session ids keep a claude process alive; compaction and summaries use throwaway ids.
 		try { const id = ctx?.sessionManager?.getSessionId?.(); if (id) provider.keepSession(id); } catch { /* ignore */ }

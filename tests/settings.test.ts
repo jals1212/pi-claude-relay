@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { COMMAND_USAGE, createSettings, DEFAULT_NOTIFY, relayArgumentCompletions, runRelayCommand } from "../src/settings.ts";
+import { COMMAND_USAGE, createSettings, DEFAULT_NOTIFY, normalizeShortcut, relayArgumentCompletions, runRelayCommand } from "../src/settings.ts";
 
 test("missing file → both notifications on; load never throws", () => {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -607,4 +607,78 @@ test("completions offer refresh (no arguments after it) and leave the other subc
 	assert.deepEqual(relayArgumentCompletions("status ")?.map((i) => i.value), ["status on", "status off"]);
 	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format", "reset show"]);
 	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test", "hooks edit"]);
+});
+
+// --- shortcuts (shortcuts.refresh / shortcuts.status) ---
+test("shortcuts are unassigned by default; a missing or corrupt file, block or value means unassigned and invalid stored keys are ignored", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	assert.deepEqual(createSettings(file).shortcuts(), {});
+	writeFileSync(file, "{not json");
+	assert.deepEqual(createSettings(file).shortcuts(), {});
+	for (const v of ["x", null, 3, [], { refresh: 1, status: null }, { refresh: "r", status: "shift+r" }, { refresh: "ctrl+", status: "ctrl+ctrl+r" }, { refresh: "" }]) {
+		writeFileSync(file, JSON.stringify({ shortcuts: v }));
+		assert.deepEqual(createSettings(file).shortcuts(), {}, JSON.stringify(v));
+	}
+	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "CTRL+R", status: "f5", other: "ctrl+x" } }));
+	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+r", status: "f5" });
+	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "ctrl+r", status: "nope" } }));
+	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+r" });
+}));
+
+test("shortcuts() returns a copy", () => inTmp((dir) => {
+	const s = createSettings(join(dir, "s.json"));
+	s.setShortcut("refresh", "ctrl+r");
+	const copy = s.shortcuts();
+	copy.refresh = "ctrl+x";
+	copy.status = "alt+x";
+	assert.deepEqual(s.shortcuts(), { refresh: "ctrl+r" });
+}));
+
+test("setShortcut persists under shortcuts next to the other keys, normalizes the key, undefined removes it, and a new store reads it back", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ other: 1, shortcuts: { future: "x" }, status: { usage: false } }));
+	const s = createSettings(file);
+	assert.equal(s.setShortcut("refresh", "Ctrl+Alt+R"), true);
+	assert.equal(s.setShortcut("status", "F6"), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", refresh: "ctrl+alt+r", status: "f6" }, status: { usage: false } });
+	assert.equal(statSync(file).mode & 0o777, 0o600);
+	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+alt+r", status: "f6" });
+	assert.equal(s.setShortcut("refresh", undefined), true);
+	assert.deepEqual(s.shortcuts(), { status: "f6" });
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", status: "f6" }, status: { usage: false } });
+	assert.equal(s.setShortcut("status", undefined), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x" }, status: { usage: false } });
+}));
+
+test("setShortcut with an invalid key returns false and changes neither the file nor the value", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	const s = createSettings(file);
+	s.setShortcut("refresh", "ctrl+r");
+	const before = readFileSync(file, "utf8");
+	for (const bad of ["r", "shift+r", "ctrl+", "ctrl+ctrl+r", "ctrl+nope", ""]) assert.equal(s.setShortcut("refresh", bad), false, bad);
+	assert.equal(readFileSync(file, "utf8"), before);
+	assert.deepEqual(s.shortcuts(), { refresh: "ctrl+r" });
+}));
+
+test("a failed shortcut write reports false and applies in memory until restart; a later save of another key does not undo it", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(join(dir, "real.json"), "{}");
+	symlinkSync(join(dir, "real.json"), file);
+	const s = createSettings(file);
+	assert.equal(s.setShortcut("refresh", "ctrl+r"), false);
+	assert.deepEqual(s.shortcuts(), { refresh: "ctrl+r" });
+	assert.equal(readFileSync(join(dir, "real.json"), "utf8"), "{}");
+}));
+
+test("normalizeShortcut: ctrl, alt or super (shift optional) plus a key, or a bare f1-f12; case-insensitive, canonical lowercase except pageUp/pageDown", () => {
+	const ok = (input: string, key: string) => assert.deepEqual(normalizeShortcut(input), { ok: true, key }, input);
+	ok("ctrl+r", "ctrl+r"); ok("CTRL+R", "ctrl+r"); ok(" alt+r ", "alt+r"); ok("super+k", "super+k");
+	ok("ctrl+shift+x", "ctrl+shift+x"); ok("shift+ctrl+x", "ctrl+shift+x"); ok("alt+ctrl+x", "ctrl+alt+x"); ok("ctrl+alt+super+shift+x", "ctrl+shift+alt+super+x");
+	ok("ctrl+1", "ctrl+1"); ok("ctrl+PageUp", "ctrl+pageUp"); ok("alt+pagedown", "alt+pageDown"); ok("ctrl+space", "ctrl+space"); ok("alt+Enter", "alt+enter");
+	ok("ctrl+/", "ctrl+/"); ok("ctrl++", "ctrl++"); ok("ctrl+shift+;", "ctrl+shift+;");
+	ok("f1", "f1"); ok("F12", "f12"); ok("shift+f5", "shift+f5"); ok("ctrl+f5", "ctrl+f5");
+	const bad = (input: string, reason: RegExp) => { const r = normalizeShortcut(input); assert.equal(r.ok, false, input); assert.match((r as any).reason, reason, input); };
+	bad("r", /ctrl, alt or super|f1-f12/); bad("shift+r", /ctrl, alt or super|f1-f12/); bad("escape", /ctrl, alt or super|f1-f12/); bad("pageUp", /ctrl, alt or super|f1-f12/);
+	bad("f13", /not a key/); bad("ctrl+f13", /not a key/); bad("ctrl+nope", /not a key/); bad("ctrl+ab", /not a key/);
+	bad("ctrl+ctrl+r", /twice|repeated/); bad("ctrl+", /not a key|missing/); bad("", /empty|missing/); bad("   ", /empty|missing/); bad("hyper+r", /not a key|unknown/);
 });

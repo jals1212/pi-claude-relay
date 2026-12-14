@@ -1,7 +1,7 @@
 // `/claude-relay settings` opens a settings menu in Pi's own /settings style (pi-tui `SettingsList`).
 // No runtime Pi imports here: the pi-tui pieces are loaded lazily (`loadTuiLib`) and injected, so the item list and the
 // toggle handling are unit-testable without a terminal, and a Pi without a usable TUI falls back to the text command.
-import { RESET_FORMATS, RESET_SHOWS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetShow, type ResetWhen, type Settings, type StatusLabel } from "./settings.ts";
+import { normalizeShortcut, RESET_FORMATS, RESET_SHOWS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetShow, type ResetWhen, type Settings, type ShortcutAction, type StatusLabel } from "./settings.ts";
 import { statsText, type Stats } from "./stats.ts";
 import type { Timing } from "./timing.ts";
 
@@ -25,15 +25,19 @@ export interface TuiLib {
 	};
 	getSettingsListTheme(): unknown;
 	truncateToWidth(text: string, width: number, ellipsis?: string): string;
+	/** pi-tui's key parser (`"\x12"` → `"ctrl+r"`); the shortcut screens capture keys with it. Missing: they say they cannot capture keys. */
+	parseKey?(data: string): string | undefined;
+	/** pi-tui's key-release test (Kitty keyboard protocol); a release is ignored by the shortcut screens. */
+	isKeyRelease?(data: string): boolean;
 }
 
 /** Loads the TUI pieces from the host Pi; a failure means "no menu" (the caller falls back to text). */
 export async function loadTuiLib(): Promise<TuiLib> {
 	const [tui, pi] = await Promise.all([import("@earendil-works/pi-tui"), import("@earendil-works/pi-coding-agent")]);
-	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any };
+	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any, parseKey: tui.parseKey as any, isKeyRelease: tui.isKeyRelease as any };
 }
 
-export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
+export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", refreshShortcut: "shortcuts.refresh", statusShortcut: "shortcuts.status", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
 const onOff = (on: boolean) => (on ? "on" : "off");
 
 export interface MenuDeps {
@@ -44,6 +48,8 @@ export interface MenuDeps {
 	onUsageStatus?: () => void;
 	/** Opens the hooks editor. Wired: the menu has a "Hooks" item that closes the menu and then runs it (the editor's dialogs cannot open inside the menu component). */
 	editHooks?: () => Promise<void>;
+	/** Where the shortcut screens say what they did (an info notice, or a warning when the save failed). `openRelayMenu` defaults it to the UI's `notify`. */
+	notify?: (message: string, type: "info" | "warning") => void;
 	/** Defaults to `loadTuiLib`. */
 	loadLib?: () => Promise<TuiLib>;
 }
@@ -60,7 +66,51 @@ function infoView(lines: () => string[], truncate: TuiLib["truncateToWidth"]): N
 	};
 }
 
-export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], closeForHooks?: () => void): MenuItem[] {
+const SHORTCUT_NAMES: Record<ShortcutAction, string> = { refresh: "refresh", status: "status bar" };
+
+/** The screen that captures a key combination for one shortcut action and saves it (Esc cancels, Backspace or Delete clears; an invalid key shows why and waits for another). */
+function shortcutView(action: ShortcutAction, d: MenuDeps, truncate: TuiLib["truncateToWidth"], keys: Pick<TuiLib, "parseKey" | "isKeyRelease">): NonNullable<MenuItem["submenu"]> {
+	const name = SHORTCUT_NAMES[action];
+	const other: ShortcutAction = action === "refresh" ? "status" : "refresh";
+	const say = (message: string, type: "info" | "warning") => { try { d.notify?.(message, type); } catch { /* UI problems never break the menu */ } };
+	return (_current, done) => {
+		let message: string | undefined;
+		const save = (key: string | undefined) => {
+			let saved: boolean;
+			try { saved = d.settings.setShortcut(action, key); } catch { saved = false; }
+			if (saved) say(`Claude relay ${name} shortcut: ${key ?? "none"}. Run /reload to apply it.`, "info");
+			else say("Could not save the shortcut; it will not apply after /reload.", "warning");
+			done(key ?? "none");
+		};
+		return {
+			render: (width) => {
+				const lines = keys.parseKey
+					? [`Press the key combination for ${name} (Esc cancels, Backspace or Delete clears)`, `Now: ${d.settings.shortcuts()[action] ?? "none"}`, ...(message ? ["", message] : [])]
+					: [`This Pi's key reader is not available: the relay cannot capture keys here. Set shortcuts.${action} in the settings file instead.`, "", "(any key to go back)"];
+				return lines.map((l) => truncate(`  ${l}`, Math.max(1, width)));
+			},
+			invalidate() {},
+			handleInput(data) {
+				if (!keys.parseKey) return done();
+				try {
+					if (keys.isKeyRelease?.(data)) return;
+					const key = keys.parseKey(data);
+					if (key === undefined) { message = "That key is not recognized; try another."; return; }
+					if (key === "escape") return done();
+					const current = d.settings.shortcuts()[action];
+					if (key === "backspace" || key === "delete") return current === undefined ? done() : save(undefined);
+					const n = normalizeShortcut(key);
+					if (!n.ok) { message = n.reason; return; }
+					if (n.key === d.settings.shortcuts()[other]) { message = `${n.key} is already used by the ${SHORTCUT_NAMES[other]} shortcut; press another key.`; return; }
+					if (n.key === current) return done();
+					save(n.key);
+				} catch { message = "That key could not be used; try another."; }
+			},
+		};
+	};
+}
+
+export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], closeForHooks?: () => void, keys: Pick<TuiLib, "parseKey" | "isKeyRelease"> = {}): MenuItem[] {
 	const notify = d.settings.notify();
 	const keepalive = d.settings.keepalive();
 	const items: MenuItem[] = [
@@ -71,6 +121,8 @@ export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], clos
 		{ id: MENU_IDS.resetFormat, label: "Reset time format", description: "full \"5h 63% (resets in 52m)\" or compact \"5h 63% ↻52m\".", currentValue: d.settings.resetFormat(), values: [...RESET_FORMATS] },
 		{ id: MENU_IDS.resetShow, label: "Reset time shows", description: "What a reset time shows: countdown \"(resets in 52m)\" / \"↻52m\", or clock \"(resets at 17:01)\" / \"↻17:01\" (local time; another day adds the weekday).", currentValue: d.settings.resetShow(), values: [...RESET_SHOWS] },
 		{ id: MENU_IDS.label, label: "Status bar label", description: "Prefix of the usage line: claude \"Claude 5h …\", relay \"⎍ 5h …\", loop \"🔁 5h …\", asterisk \"✨ 5h …\", star \"⭐ 5h …\", or keycap \"💠 5h …\".", currentValue: d.settings.statusLabel(), values: [...STATUS_LABELS] },
+		{ id: MENU_IDS.refreshShortcut, label: "Refresh shortcut", description: "Key that repaints the usage line in the footer now. Enter, then press the key combination (ctrl, alt or super plus a key, or f1-f12); Backspace clears it. Applies after /reload.", currentValue: d.settings.shortcuts().refresh ?? "none", submenu: shortcutView("refresh", d, truncate, keys) },
+		{ id: MENU_IDS.statusShortcut, label: "Status bar shortcut", description: "Key that switches Usage in status bar on or off. Enter, then press the key combination (ctrl, alt or super plus a key, or f1-f12); Backspace clears it. Applies after /reload.", currentValue: d.settings.shortcuts().status ?? "none", submenu: shortcutView("status", d, truncate, keys) },
 		{ id: MENU_IDS.timing, label: "Latency timing", description: `Record per-request latency (no prompt text) to ${d.timing?.file ?? "<agent home>/claude-relay-timing.jsonl"}. Off by default.`, currentValue: onOff(d.settings.timing()), values: ["on", "off"] },
 		{ id: MENU_IDS.keepalive, label: "Cache keepalive", description: `Keep claude's prompt cache warm while a session is idle: a ping every ${keepalive.intervalMinutes} min, up to ${keepalive.maxIdleMinutes} min. Off by default.`, currentValue: onOff(keepalive.enabled), values: ["on", "off"] },
 	];
@@ -124,8 +176,9 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 		const lib = await (d.loadLib ?? loadTuiLib)();
 		const ui = ctx!.ui!;
 		let editHooks = false;
+		const deps: MenuDeps = { ...d, notify: d.notify ?? ((message, type) => ui.notify?.(message, type)) };
 		await ui.custom!((tui, theme, _keybindings, done) => {
-			const items = menuItems(d, lib.truncateToWidth, () => { editHooks = true; done(undefined); });
+			const items = menuItems(deps, lib.truncateToWidth, () => { editHooks = true; done(undefined); }, lib);
 			const list = new lib.SettingsList(
 				items, Math.min(items.length + 2, 15), lib.getSettingsListTheme(),
 				(id, value) => {
