@@ -1069,7 +1069,7 @@ test("/claude-relay refresh repaints now with the current clock; with no usage s
 	} finally { t.done(); }
 });
 
-// --- shortcuts (shortcuts.refresh / shortcuts.status) ---
+// --- shortcuts (shortcuts.refresh / shortcuts.stats) ---
 function shortcutSetup(settings: unknown, extra: Record<string, unknown> = {}) {
 	const t = tmpSettings();
 	mkdirSync(join(t.dir, "agent"), { recursive: true });
@@ -1086,21 +1086,21 @@ test("no shortcut is registered by default", () => {
 });
 
 test("each assigned shortcut is registered at load with a description and a handler; invalid stored keys are skipped", () => {
-	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", status: "f6" } });
+	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", stats: "f6" } });
 	try {
 		assert.deepEqual(r.shortcuts.map(([k]) => k), ["ctrl+r", "f6"]);
 		for (const [, o] of r.shortcuts) { assert.equal(typeof o.description, "string"); assert.equal(typeof o.handler, "function"); }
 		assert.match(r.byKey("ctrl+r").description, /refresh/i);
-		assert.match(r.byKey("f6").description, /status/i);
+		assert.match(r.byKey("f6").description, /stats/i);
 	} finally { r.t.done(); }
-	const bad = shortcutSetup({ shortcuts: { refresh: "r", status: "shift+x" } });
+	const bad = shortcutSetup({ shortcuts: { refresh: "r", stats: "shift+x" } });
 	try { assert.deepEqual(bad.shortcuts, []); } finally { bad.t.done(); }
-	const one = shortcutSetup({ shortcuts: { refresh: "r", status: "ALT+S" } });
+	const one = shortcutSetup({ shortcuts: { refresh: "r", stats: "ALT+S" } });
 	try { assert.deepEqual(one.shortcuts.map(([k]) => k), ["alt+s"]); } finally { one.t.done(); }
 });
 
 test("both actions on one key (hand-edited file): registered once, for refresh", () => {
-	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", status: "CTRL+R" } });
+	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", stats: "CTRL+R" } });
 	try {
 		assert.deepEqual(r.shortcuts.map(([k]) => k), ["ctrl+r"]);
 		assert.match(r.byKey("ctrl+r").description, /refresh/i);
@@ -1111,7 +1111,7 @@ test("a Pi without registerShortcut, or one whose registerShortcut throws, never
 	const t = tmpSettings();
 	try {
 		mkdirSync(join(t.dir, "agent"), { recursive: true });
-		writeFileSync(t.file, JSON.stringify({ shortcuts: { refresh: "ctrl+r", status: "f6" } }));
+		writeFileSync(t.file, JSON.stringify({ shortcuts: { refresh: "ctrl+r", stats: "f6" } }));
 		const f = fakePi();
 		delete f.pi.registerShortcut;
 		assert.ok(registerRelay(f.pi, { piAi: piAi as any, env: {}, settingsFile: t.file }));
@@ -1161,37 +1161,49 @@ test("the refresh shortcut tells when there is no usage yet or the usage line is
 	} finally { r.t.done(); }
 });
 
-test("the status shortcut toggles Usage in status bar, repaints the footer, saves, and shows the state line", async () => {
-	const r = shortcutSetup({ shortcuts: { status: "f6" }, other: 1 });
+test("the stats shortcut notifies exactly what /claude-relay stats shows, as info, and leaves status.usage and the footer alone", async () => {
+	const r = shortcutSetup({ shortcuts: { stats: "f6" }, other: 1 });
 	try {
 		r.handlers.after_provider_response(usageAt(), r.ctx);
+		const painted = r.status.length;
+		const before = readFileSync(r.t.file, "utf8");
+		await r.run("stats");
+		const expected = r.notes.splice(0);
+		assert.equal(expected.length, 1);
+		assert.match(expected[0][0], /^Claude relay stats: 0 turns · cache hit 0%\nprocess starts: 0/);
+		await r.byKey("f6").handler(r.ctx);
+		assert.deepEqual(r.notes.splice(0), expected, "same text and type as the command");
+		assert.equal(readFileSync(r.t.file, "utf8"), before, "nothing is written");
+		assert.equal(JSON.parse(readFileSync(r.t.file, "utf8")).status, undefined, "status.usage is not touched");
+		assert.equal(r.status.length, painted, "the footer is not repainted");
 		assert.match(r.status.at(-1)[1], /^Claude 5h 48%/);
-		await r.byKey("f6").handler(r.ctx);
-		assert.deepEqual(r.status.at(-1), ["claude-relay", LOGIN_LINE], "off: the login line is back");
-		assert.deepEqual(r.notes.splice(0), [[USAGE_STATE("off"), "info"]]);
-		assert.deepEqual(JSON.parse(readFileSync(r.t.file, "utf8")), { shortcuts: { status: "f6" }, other: 1, status: { usage: false } });
-		await r.byKey("f6").handler(r.ctx);
-		assert.match(r.status.at(-1)[1], /^Claude 5h 48%/, "on: the last usage is back at once");
-		assert.deepEqual(r.notes.splice(0), [[USAGE_STATE("on"), "info"]]);
-		assert.equal(JSON.parse(readFileSync(r.t.file, "utf8")).status.usage, true);
 	} finally { r.t.done(); }
 });
 
-test("the status shortcut warns when the save fails but still toggles in memory", async () => {
-	const r = shortcutSetup({ shortcuts: { status: "f6" } });
+test("the stats shortcut includes the latency part when timing is on, like the command", async () => {
+	const r = shortcutSetup({ shortcuts: { stats: "f6" } });
 	try {
-		const real = join(r.t.dir, "real.json");
-		writeFileSync(real, JSON.stringify({ shortcuts: { status: "f6" } }));
-		rmSync(r.t.file);
-		symlinkSync(real, r.t.file);
+		await r.run("timing on");
+		r.notes.splice(0);
+		await r.run("stats");
+		const expected = r.notes.splice(0);
+		assert.match(expected[0][0], /latency/);
+		assert.doesNotMatch(expected[0][0], /latency timing: off/);
 		await r.byKey("f6").handler(r.ctx);
-		assert.deepEqual(r.notes.splice(0), [[USAGE_STATE("off"), "info"], ["Could not save the setting; it applies until Pi restarts.", "warning"]]);
-		assert.equal(readFileSync(real, "utf8"), JSON.stringify({ shortcuts: { status: "f6" } }));
+		assert.deepEqual(r.notes.splice(0), expected);
+	} finally { r.t.done(); }
+});
+
+test("there is no usage-toggle shortcut: only the refresh and stats actions are registered", async () => {
+	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", stats: "f6", status: "f7" } });
+	try {
+		assert.deepEqual(r.shortcuts.map(([k]) => k), ["ctrl+r", "f6"], "a stale shortcuts.status key is ignored");
+		assert.equal(r.byKey("f6").description, "Show Claude relay stats");
 	} finally { r.t.done(); }
 });
 
 test("the shortcut handlers never throw, whatever the ctx (stale, no UI, missing)", async () => {
-	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", status: "f6" } });
+	const r = shortcutSetup({ shortcuts: { refresh: "ctrl+r", stats: "f6" } });
 	try {
 		r.handlers.after_provider_response(usageAt(), r.ctx);
 		const stale = { get ui(): any { throw new Error("This extension ctx is stale after session replacement or reload."); } };

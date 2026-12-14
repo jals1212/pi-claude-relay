@@ -609,19 +609,19 @@ test("completions offer refresh (no arguments after it) and leave the other subc
 	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test", "hooks edit"]);
 });
 
-// --- shortcuts (shortcuts.refresh / shortcuts.status) ---
+// --- shortcuts (shortcuts.refresh / shortcuts.stats) ---
 test("shortcuts are unassigned by default; a missing or corrupt file, block or value means unassigned and invalid stored keys are ignored", () => inTmp((dir) => {
 	const file = join(dir, "s.json");
 	assert.deepEqual(createSettings(file).shortcuts(), {});
 	writeFileSync(file, "{not json");
 	assert.deepEqual(createSettings(file).shortcuts(), {});
-	for (const v of ["x", null, 3, [], { refresh: 1, status: null }, { refresh: "r", status: "shift+r" }, { refresh: "ctrl+", status: "ctrl+ctrl+r" }, { refresh: "" }]) {
+	for (const v of ["x", null, 3, [], { refresh: 1, stats: null }, { refresh: "r", stats: "shift+r" }, { refresh: "ctrl+", stats: "ctrl+ctrl+r" }, { refresh: "" }]) {
 		writeFileSync(file, JSON.stringify({ shortcuts: v }));
 		assert.deepEqual(createSettings(file).shortcuts(), {}, JSON.stringify(v));
 	}
-	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "CTRL+R", status: "f5", other: "ctrl+x" } }));
-	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+r", status: "f5" });
-	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "ctrl+r", status: "nope" } }));
+	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "CTRL+R", stats: "f5", other: "ctrl+x" } }));
+	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+r", stats: "f5" });
+	writeFileSync(file, JSON.stringify({ shortcuts: { refresh: "ctrl+r", stats: "nope" } }));
 	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+r" });
 }));
 
@@ -630,7 +630,7 @@ test("shortcuts() returns a copy", () => inTmp((dir) => {
 	s.setShortcut("refresh", "ctrl+r");
 	const copy = s.shortcuts();
 	copy.refresh = "ctrl+x";
-	copy.status = "alt+x";
+	copy.stats = "alt+x";
 	assert.deepEqual(s.shortcuts(), { refresh: "ctrl+r" });
 }));
 
@@ -639,14 +639,14 @@ test("setShortcut persists under shortcuts next to the other keys, normalizes th
 	writeFileSync(file, JSON.stringify({ other: 1, shortcuts: { future: "x" }, status: { usage: false } }));
 	const s = createSettings(file);
 	assert.equal(s.setShortcut("refresh", "Ctrl+Alt+R"), true);
-	assert.equal(s.setShortcut("status", "F6"), true);
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", refresh: "ctrl+alt+r", status: "f6" }, status: { usage: false } });
+	assert.equal(s.setShortcut("stats", "F6"), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", refresh: "ctrl+alt+r", stats: "f6" }, status: { usage: false } });
 	assert.equal(statSync(file).mode & 0o777, 0o600);
-	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+alt+r", status: "f6" });
+	assert.deepEqual(createSettings(file).shortcuts(), { refresh: "ctrl+alt+r", stats: "f6" });
 	assert.equal(s.setShortcut("refresh", undefined), true);
-	assert.deepEqual(s.shortcuts(), { status: "f6" });
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", status: "f6" }, status: { usage: false } });
-	assert.equal(s.setShortcut("status", undefined), true);
+	assert.deepEqual(s.shortcuts(), { stats: "f6" });
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x", stats: "f6" }, status: { usage: false } });
+	assert.equal(s.setShortcut("stats", undefined), true);
 	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, shortcuts: { future: "x" }, status: { usage: false } });
 }));
 

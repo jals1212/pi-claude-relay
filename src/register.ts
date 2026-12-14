@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { COMMAND_USAGE, createSettings, refreshMessage, relayArgumentCompletions, runRelayCommand, SHORTCUT_ACTIONS, usageStatusStateLine, type ShortcutAction } from "./settings.ts";
+import { COMMAND_USAGE, createSettings, refreshMessage, relayArgumentCompletions, runRelayCommand, SHORTCUT_ACTIONS, type ShortcutAction } from "./settings.ts";
 import { createTiming } from "./timing.ts";
 import { openRelayMenu, type TuiLib } from "./menu.ts";
 import { API, PROVIDER, providerConfig, relayEnabled } from "./config.ts";
@@ -165,7 +165,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 			run(args);
 		},
 	});
-	// Keyboard shortcuts (`shortcuts.refresh` / `shortcuts.status`, unassigned by default): registered once at load, so a change made in the menu applies after /reload.
+	// Keyboard shortcuts (`shortcuts.refresh` / `shortcuts.stats`, unassigned by default): registered once at load, so a change made in the menu applies after /reload.
 	// A handler never throws into Pi: a stale ctx or a UI problem is swallowed.
 	const say = (ctx: any, message: string, type: "info" | "warning") => { try { ctx?.ui?.notify?.(message, type); } catch { /* ignore */ } };
 	const shortcutHandlers: Record<ShortcutAction, { description: string; handler: (ctx: any) => void }> = {
@@ -178,15 +178,11 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 				} catch { /* a stale ctx or UI problem never breaks Pi */ }
 			},
 		},
-		status: {
-			description: "Claude relay status: switch the usage in the status bar on or off",
+		stats: {
+			description: "Show Claude relay stats",
+			// The same code path as `/claude-relay stats`, so the text and its info notification are identical.
 			handler: (ctx) => {
-				try {
-					const saved = settings.setUsageStatus(!settings.usageStatus());
-					try { rateLimit.refresh(ctx); } catch { /* the footer must never break Pi */ }
-					say(ctx, usageStatusStateLine(settings.usageStatus()), "info");
-					if (!saved) say(ctx, "Could not save the setting; it applies until Pi restarts.", "warning");
-				} catch { /* never breaks Pi */ }
+				try { runRelayCommand("stats", settings, ctx?.ui, provider.stats, timing); } catch { /* a stale ctx or UI problem never breaks Pi */ }
 			},
 		},
 	};

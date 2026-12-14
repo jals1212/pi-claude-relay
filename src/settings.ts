@@ -87,9 +87,9 @@ function toStatusLabel(raw: Record<string, unknown>): StatusLabel {
 	return isStatusLabel(s.label) ? s.label : "claude";
 }
 
-/** The two actions that can have a keyboard shortcut: repaint the usage line now, and switch "Usage in status bar". */
-export type ShortcutAction = "refresh" | "status";
-export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = ["refresh", "status"];
+/** The two actions that can have a keyboard shortcut: repaint the usage line now, and show the relay stats (what `/claude-relay stats` shows). */
+export type ShortcutAction = "refresh" | "stats";
+export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = ["refresh", "stats"];
 /** The assigned shortcuts (canonical key ids, see {@link normalizeShortcut}); an action without a key is unassigned. */
 export type ShortcutSettings = Partial<Record<ShortcutAction, string>>;
 
@@ -129,7 +129,7 @@ export function normalizeShortcut(input: string): { ok: true; key: string } | { 
 	return { ok: true, key: [...SHORTCUT_MODIFIERS.filter((m) => mods.has(m)), name].join("+") };
 }
 
-/** Unassigned by default: a missing, unreadable or invalid `shortcuts.refresh` / `shortcuts.status` is ignored. */
+/** Unassigned by default: a missing, unreadable or invalid `shortcuts.refresh` / `shortcuts.stats` is ignored. */
 function toShortcuts(raw: Record<string, unknown>): ShortcutSettings {
 	const s = isObj(raw.shortcuts) ? raw.shortcuts : {};
 	const out: ShortcutSettings = {};
@@ -201,7 +201,7 @@ export interface Settings {
 	statusLabel(): StatusLabel;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setStatusLabel(label: StatusLabel): boolean;
-	/** The assigned keyboard shortcuts (`shortcuts.refresh`, `shortcuts.status`; a copy, none by default). Read when the extension loads: a change applies after `/reload`. */
+	/** The assigned keyboard shortcuts (`shortcuts.refresh`, `shortcuts.stats`; a copy, none by default). Read when the extension loads: a change applies after `/reload`. */
 	shortcuts(): ShortcutSettings;
 	/** Assigns (a key id, normalized with {@link normalizeShortcut}) or clears (`undefined`) the shortcut of an action. An invalid key returns false and changes nothing. Updates the in-memory value and persists; returns false when the file could not be written. */
 	setShortcut(action: ShortcutAction, key: string | undefined): boolean;

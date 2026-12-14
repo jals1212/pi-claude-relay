@@ -70,7 +70,7 @@ The items:
 
 - **Usage warning pop-up** and **Usage limit pop-up** (see [Notifications](#notifications)),
 - **Usage in status bar**, **Reset time in status bar**, **Reset time format**, **Reset time shows** and **Status bar label** (see [Usage in the status bar](#usage-in-the-status-bar)),
-- **Refresh shortcut** and **Status bar shortcut**: Enter opens a screen that asks for the key combination (see [Shortcuts](#shortcuts)),
+- **Refresh shortcut** and **Stats shortcut**: Enter opens a screen that asks for the key combination (see [Shortcuts](#shortcuts)),
 - **Latency timing** (see [Latency timing](#latency-timing); its description shows the log file),
 - **Cache keepalive** (see [Cache keepalive](#cache-keepalive); its description shows the ping interval and idle limit),
 - **Hooks**, the number of configured hooks; Enter closes the menu and opens the [hooks editor](#hooks-editor),
@@ -106,7 +106,7 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `status.resetShow` | `"countdown"` | `/claude-relay reset show countdown\|clock` | Whether a reset time shows as a countdown (`52m`) or as the local clock time (`17:01`) |
 | `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✨`, `⭐` or `💠` |
 | `shortcuts.refresh` | none | **Refresh shortcut** in `/claude-relay settings` (or by hand) | Key that repaints the usage line (see [Shortcuts](#shortcuts)); the key is written only once assigned |
-| `shortcuts.status` | none | **Status bar shortcut** in `/claude-relay settings` (or by hand) | Key that switches **Usage in status bar** on or off (see [Shortcuts](#shortcuts)) |
+| `shortcuts.stats` | none | **Stats shortcut** in `/claude-relay settings` (or by hand) | Key that shows the relay stats, like `/claude-relay stats` (see [Shortcuts](#shortcuts)) |
 | `timing` | `false` | `/claude-relay timing on\|off` | Latency timing log (`claude-relay-timing.jsonl`) |
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
 | `keepalive.intervalMinutes` | `55` | file only | Idle minutes between two pings (a number from 1 to 59, since the cache lives one hour; anything else means the default) |
@@ -120,15 +120,15 @@ The file is created on the first change; a missing file, an unreadable one, or a
 Two keyboard shortcuts are available, **unassigned by default**:
 
 - **Refresh shortcut**: repaints the usage line now, like `/claude-relay refresh` (see [Usage in the status bar](#usage-in-the-status-bar)). It is silent when it repaints; with no usage seen yet, or with the usage line off, it shows the same info message as the command.
-- **Status bar shortcut**: switches **Usage in status bar** on or off like `/claude-relay status on|off`, repaints the footer and shows the state (`Claude relay usage in status bar: off`); a failed save adds the usual `Could not save` warning.
+- **Stats shortcut**: shows the relay [stats](#stats) as an info message, exactly what `/claude-relay stats` shows (prompt cache, process starts, cache warm requests and, while latency timing is on, latency). It changes nothing: no setting is written and the footer is not repainted.
 
-Assign them without editing JSON: open `/claude-relay settings`, pick **Refresh shortcut** or **Status bar shortcut** and press Enter. The screen asks `Press the key combination for refresh (Esc cancels, Backspace or Delete clears)` and captures the next key press with pi-tui's key parser (key-release events are ignored). Esc leaves the shortcut as it was and Backspace or Delete clears it. Anything else is checked:
+Assign them without editing JSON: open `/claude-relay settings`, pick **Refresh shortcut** or **Stats shortcut** and press Enter. The screen asks `Press the key combination for refresh (Esc cancels, Backspace or Delete clears)` and captures the next key press with pi-tui's key parser (key-release events are ignored). Esc leaves the shortcut as it was and Backspace or Delete clears it. Anything else is checked:
 
 - a valid key has **ctrl**, **alt** or **super** (with an optional **shift**) plus one key, or is a function key **f1**-**f12** (modifiers allowed); `ctrl+r`, `alt+shift+x` and `f6` are valid, a plain `r`, `shift+r` or `escape` is not;
 - an invalid key shows the reason on the screen, changes nothing and waits for another key;
 - a key already used by the other shortcut is refused the same way.
 
-A change is saved at once as `shortcuts.refresh` / `shortcuts.status` (for example `{ "shortcuts": { "refresh": "ctrl+alt+r", "status": "f6" } }`, in canonical lowercase, modifiers in the order ctrl, shift, alt, super) and says `Claude relay refresh shortcut: ctrl+alt+r. Run /reload to apply it.`: Pi reads an extension's shortcuts when the extension loads, so a new or cleared key applies after `/reload` (or a restart). When the file is edited by hand the same rules apply; an invalid key is ignored (unassigned), and if both actions share a key only the refresh one is registered. Keys Pi reserves for itself (or another extension's) are refused by Pi, not by the relay; `super` needs a terminal that reports it (the Kitty keyboard protocol). A shortcut never breaks a session: a stale or missing UI is ignored.
+A change is saved at once as `shortcuts.refresh` / `shortcuts.stats` (for example `{ "shortcuts": { "refresh": "ctrl+alt+r", "stats": "f6" } }`, in canonical lowercase, modifiers in the order ctrl, shift, alt, super) and says `Claude relay refresh shortcut: ctrl+alt+r. Run /reload to apply it.`: Pi reads an extension's shortcuts when the extension loads, so a new or cleared key applies after `/reload` (or a restart). When the file is edited by hand the same rules apply; an invalid key is ignored (unassigned), and if both actions share a key only the refresh one is registered. Keys Pi reserves for itself (or another extension's) are refused by Pi, not by the relay; `super` needs a terminal that reports it (the Kitty keyboard protocol). A shortcut never breaks a session: a stale or missing UI is ignored.
 
 ### Notifications
 
@@ -154,7 +154,7 @@ After each response the footer shows your Claude usage and when each window rese
 /claude-relay refresh        # repaint the usage line now, with the reset times counted from this moment
 ```
 
-Both `refresh` and `status` can also have a keyboard [shortcut](#shortcuts).
+`refresh` (and the [stats](#stats) view) can also have a keyboard [shortcut](#shortcuts).
 
 **Refresh.** The reset times stay current without a turn: about every 60 seconds the relay repaints the usage line from the last usage it saw, counting the reset times from the current time (the percentages stay those of the last response). It repaints only when usage was seen and **Usage in status bar** is on, and never touches the login line. The timer stops when the session shuts down and when Pi reloads the extension (`/reload`, `/new`), and it never keeps Pi's process alive. `/claude-relay refresh` does the same repaint on demand; with no usage seen yet it says so (`Claude relay: no usage seen yet; it shows after the first response.`), and with the usage line off it says that instead.
 

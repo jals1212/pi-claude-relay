@@ -40,7 +40,7 @@ export async function loadTuiLib(): Promise<TuiLib> {
 	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any, parseKey: tui.parseKey as any, matchesKey: tui.matchesKey as any, isKeyRelease: tui.isKeyRelease as any };
 }
 
-export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", refreshShortcut: "shortcuts.refresh", statusShortcut: "shortcuts.status", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
+export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", refreshShortcut: "shortcuts.refresh", statsShortcut: "shortcuts.stats", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
 const onOff = (on: boolean) => (on ? "on" : "off");
 
 export interface MenuDeps {
@@ -69,12 +69,12 @@ function infoView(lines: () => string[], truncate: TuiLib["truncateToWidth"]): N
 	};
 }
 
-const SHORTCUT_NAMES: Record<ShortcutAction, string> = { refresh: "refresh", status: "status bar" };
+const SHORTCUT_NAMES: Record<ShortcutAction, string> = { refresh: "refresh", stats: "stats" };
 
 /** The screen that captures a key combination for one shortcut action and saves it (Esc cancels, Backspace or Delete clears; an invalid key shows why and waits for another). */
 function shortcutView(action: ShortcutAction, d: MenuDeps, truncate: TuiLib["truncateToWidth"], keys: Pick<TuiLib, "parseKey" | "isKeyRelease">): NonNullable<MenuItem["submenu"]> {
 	const name = SHORTCUT_NAMES[action];
-	const other: ShortcutAction = action === "refresh" ? "status" : "refresh";
+	const other: ShortcutAction = action === "refresh" ? "stats" : "refresh";
 	const say = (message: string, type: "info" | "warning") => { try { d.notify?.(message, type); } catch { /* UI problems never break the menu */ } };
 	return (_current, done) => {
 		let message: string | undefined;
@@ -125,7 +125,7 @@ export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], clos
 		{ id: MENU_IDS.resetShow, label: "Reset time shows", description: "What a reset time shows: countdown \"(resets in 52m)\" / \"↻52m\", or clock \"(resets at 17:01)\" / \"↻17:01\" (local time; another day adds the weekday).", currentValue: d.settings.resetShow(), values: [...RESET_SHOWS] },
 		{ id: MENU_IDS.label, label: "Status bar label", description: "Prefix of the usage line: claude \"Claude 5h …\", relay \"⎍ 5h …\", loop \"🔁 5h …\", asterisk \"✨ 5h …\", star \"⭐ 5h …\", or keycap \"💠 5h …\".", currentValue: d.settings.statusLabel(), values: [...STATUS_LABELS] },
 		{ id: MENU_IDS.refreshShortcut, label: "Refresh shortcut", description: "Key that repaints the usage line in the footer now. Enter, then press the key combination (ctrl, alt or super plus a key, or f1-f12); Backspace clears it. Applies after /reload.", currentValue: d.settings.shortcuts().refresh ?? "none", submenu: shortcutView("refresh", d, truncate, keys) },
-		{ id: MENU_IDS.statusShortcut, label: "Status bar shortcut", description: "Key that switches Usage in status bar on or off. Enter, then press the key combination (ctrl, alt or super plus a key, or f1-f12); Backspace clears it. Applies after /reload.", currentValue: d.settings.shortcuts().status ?? "none", submenu: shortcutView("status", d, truncate, keys) },
+		{ id: MENU_IDS.statsShortcut, label: "Stats shortcut", description: "Key that shows the relay stats (prompt cache, process starts, latency) like /claude-relay stats. Enter, then press the key combination (ctrl, alt or super plus a key, or f1-f12); Backspace clears it. Applies after /reload.", currentValue: d.settings.shortcuts().stats ?? "none", submenu: shortcutView("stats", d, truncate, keys) },
 		{ id: MENU_IDS.timing, label: "Latency timing", description: `Record per-request latency (no prompt text) to ${d.timing?.file ?? "<agent home>/claude-relay-timing.jsonl"}. Off by default.`, currentValue: onOff(d.settings.timing()), values: ["on", "off"] },
 		{ id: MENU_IDS.keepalive, label: "Cache keepalive", description: `Keep claude's prompt cache warm while a session is idle: a ping every ${keepalive.intervalMinutes} min, up to ${keepalive.maxIdleMinutes} min. Off by default.`, currentValue: onOff(keepalive.enabled), values: ["on", "off"] },
 	];
