@@ -570,7 +570,9 @@ test("timing on: a settled turn appends one content-free JSON line asynchronousl
 		await r.run("timing on");
 		r.infos.push(r.info());
 		r.ask(); await flush(); await flush();
-		for (let i = 0; i < 50 && !existsSync(r.timingFile); i++) await new Promise((res) => setTimeout(res, 10));
+		// The line is appended asynchronously: wait until it is complete (the file can exist, still empty, for a moment).
+		const complete = () => existsSync(r.timingFile) && readFileSync(r.timingFile, "utf8").endsWith("\n");
+		for (let i = 0; i < 100 && !complete(); i++) await new Promise((res) => setTimeout(res, 10));
 		const text = readFileSync(r.timingFile, "utf8");
 		const lines = text.trim().split("\n");
 		assert.equal(lines.length, 1);
@@ -706,11 +708,11 @@ test("reset show clock repaints the footer at once with clock times; countdown b
 		assert.match(status.at(-1)[1], /^Claude limit reached · resets in /);
 		await run("reset show clock");
 		assert.deepEqual(notes.at(-1), ["Claude relay reset time in status bar: always, full, clock", "info"]);
-		assert.match(status.at(-1)[1], /^Claude limit reached · resets at \d/);
+		assert.match(status.at(-1)[1], /^Claude limit reached · resets at (?:\p{L}+\.? )?\d/u);
 		assert.deepEqual(JSON.parse(readFileSync(t.file, "utf8")), { status: { resetShow: "clock" } });
 		const b = statusSetup(t.file);
 		b.handlers.after_provider_response(rejected(), b.ctx);
-		assert.match(b.status.at(-1)[1], /^Claude limit reached · resets at \d/);
+		assert.match(b.status.at(-1)[1], /^Claude limit reached · resets at (?:\p{L}+\.? )?\d/u);
 		await run("reset show countdown");
 		assert.match(status.at(-1)[1], /^Claude limit reached · resets in /);
 	} finally { t.done(); }

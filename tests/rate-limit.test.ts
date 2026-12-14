@@ -308,13 +308,15 @@ test("reset options: when always/near/never and format full/compact; warning col
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const dayHhmm = (ms: number) => `${new Date(ms).toLocaleDateString([], { weekday: "short" })} ${hhmm(ms)}`;
+/** What the footer shows for a reset at `ms` seen at NOW: the time alone on the same local day, with the weekday on another (the rule `clock()` follows). */
+const clockAt = (ms: number) => (new Date(ms).toDateString() === new Date(NOW).toDateString() ? hhmm(ms) : dayHhmm(ms));
 
 test("reset show clock: full (resets at HH:MM) and compact ↻HH:MM; another day adds the weekday; countdown stays the default", () => {
 	const soon = NOW + 52 * 60_000, later = NOW + 200_000_000;
 	const i = info({ unifiedWindows: { five_hour: { utilization: 0.63, resetsAt: soon / 1000 }, seven_day: { utilization: 0.74, resetsAt: later / 1000 } } });
 	const d = (format: any, show?: any) => describeRateLimitHeaders(anthropicRateLimitHeaders(i), NOW, { when: "always", format, show })!;
-	assert.equal(d("full", "clock").footer, `Claude 5h 63% (resets at ${hhmm(soon)}) · 7d 74% (resets at ${dayHhmm(later)})`);
-	assert.equal(d("compact", "clock").footer, `Claude 5h 63% ↻${hhmm(soon)} · 7d 74% ↻${dayHhmm(later)}`);
+	assert.equal(d("full", "clock").footer, `Claude 5h 63% (resets at ${clockAt(soon)}) · 7d 74% (resets at ${dayHhmm(later)})`);
+	assert.equal(d("compact", "clock").footer, `Claude 5h 63% ↻${clockAt(soon)} · 7d 74% ↻${dayHhmm(later)}`);
 	assert.match(dayHhmm(later), /^\S+ /, "the other-day reset names its weekday");
 	assert.equal(d("full", "countdown").footer, "Claude 5h 63% (resets in 52m) · 7d 74% (resets in 2d 7h)");
 	assert.equal(d("compact", "countdown").footer, "Claude 5h 63% ↻52m · 7d 74% ↻2d 7h");
@@ -327,17 +329,17 @@ test("reset show clock: the reached-limit footer and the warning fallback say 'r
 	const at = NOW + 7500_000;
 	const clock = { when: "always", format: "full", show: "clock" } as any;
 	const r = describeRateLimitHeaders(anthropicRateLimitHeaders({ status: "rejected", resetsAt: at / 1000, rateLimitType: "seven_day_opus" }), NOW, clock)!;
-	assert.equal(r.footer, `Claude limit reached · resets at ${hhmm(at)}`);
+	assert.equal(r.footer, `Claude limit reached · resets at ${clockAt(at)}`);
 	assert.equal(r.message, describeRateLimitHeaders(anthropicRateLimitHeaders({ status: "rejected", resetsAt: at / 1000, rateLimitType: "seven_day_opus" }), NOW)!.message);
 	assert.match(r.message!, /Resets in 2h 5m \(.+\)\./);
-	for (const when of ["always", "near", "never"]) assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders({ status: "rejected", resetsAt: at / 1000 }), NOW, { ...clock, when })!.footer, `Claude limit reached · resets at ${hhmm(at)}`);
+	for (const when of ["always", "near", "never"]) assert.equal(describeRateLimitHeaders(anthropicRateLimitHeaders({ status: "rejected", resetsAt: at / 1000 }), NOW, { ...clock, when })!.footer, `Claude limit reached · resets at ${clockAt(at)}`);
 	const soon = NOW + 2400_000;
 	const noWindowReset = info({ status: "allowed_warning", unifiedWindows: { five_hour: { utilization: 0.91 } }, resetsAt: soon / 1000 });
 	const f = describeRateLimitHeaders(anthropicRateLimitHeaders(noWindowReset), NOW, { ...clock, when: "near" })!;
-	assert.equal(f.footer, `Claude 5h 91% · resets at ${hhmm(soon)}`);
+	assert.equal(f.footer, `Claude 5h 91% · resets at ${clockAt(soon)}`);
 	assert.match(f.message!, /^Claude usage warning \(5-hour window\): 91% used\. Resets in 40m \(.+\)\.$/);
 	const w = info({ status: "allowed_warning", unifiedWindows: { five_hour: { utilization: 0.91, resetsAt: soon / 1000 } }, resetsAt: soon / 1000 });
-	assert.equal(paint(describeRateLimitHeaders(anthropicRateLimitHeaders(w), NOW, { when: "near", format: "compact", show: "clock" } as any)!.segments, fake), `Claude <error>5h 91%</error> <warning>↻${hhmm(soon)}</warning>`);
+	assert.equal(paint(describeRateLimitHeaders(anthropicRateLimitHeaders(w), NOW, { when: "near", format: "compact", show: "clock" } as any)!.segments, fake), `Claude <error>5h 91%</error> <warning>↻${clockAt(soon)}</warning>`);
 });
 
 test("the handler follows reset show on every response and on refresh", () => {
@@ -348,7 +350,7 @@ test("the handler follows reset show on every response and on refresh", () => {
 	assert.deepEqual(status.at(-1), ["claude-relay", "Claude 5h 14% ↻2h 5m · 7d 50% ↻2d 7h"]);
 	reset.v = { when: "always", format: "compact", show: "clock" };
 	handle.refresh(ctx);
-	assert.deepEqual(status.at(-1), ["claude-relay", `Claude 5h 14% ↻${hhmm(NOW + 7500_000)} · 7d 50% ↻${dayHhmm(NOW + 200_000_000)}`]);
+	assert.deepEqual(status.at(-1), ["claude-relay", `Claude 5h 14% ↻${clockAt(NOW + 7500_000)} · 7d 50% ↻${clockAt(NOW + 200_000_000)}`]);
 });
 
 test("the handler follows the reset settings on every response and on refresh", () => {
