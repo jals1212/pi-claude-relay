@@ -242,11 +242,11 @@ test("/claude-relay reset shows both, sets when or format and repaints; invalid 
 	let repaints = 0;
 	const run = (args: string) => runRelayCommand(args, s, { notify: (m, t) => notes.push([m, t]) }, undefined, undefined, () => repaints++);
 	run("reset");
-	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full", "info"]);
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, countdown", "info"]);
 	run("reset when Near");
-	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: near, full", "info"]);
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: near, full, countdown", "info"]);
 	run("reset format compact");
-	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: near, compact", "info"]);
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: near, compact, countdown", "info"]);
 	assert.equal(repaints, 2);
 	const saved = { status: { resetWhen: "near", resetFormat: "compact" } };
 	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), saved);
@@ -264,11 +264,63 @@ test("/claude-relay reset shows both, sets when or format and repaints; invalid 
 
 test("completions offer reset, its when/format and their values", () => {
 	assert.deepEqual(relayArgumentCompletions("res")?.map((i) => i.value), ["reset"]);
-	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format"]);
+	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format", "reset show"]);
 	assert.deepEqual(relayArgumentCompletions("reset when ")?.map((i) => i.value), ["reset when always", "reset when near", "reset when never"]);
 	assert.deepEqual(relayArgumentCompletions("reset format c")?.map((i) => i.value), ["reset format compact"]);
 	assert.equal(relayArgumentCompletions("reset format full "), null);
+	assert.deepEqual(relayArgumentCompletions("reset s")?.map((i) => i.value), ["reset show"]);
+	assert.deepEqual(relayArgumentCompletions("reset show ")?.map((i) => i.value), ["reset show countdown", "reset show clock"]);
+	assert.deepEqual(relayArgumentCompletions("reset show c")?.map((i) => i.value), ["reset show countdown", "reset show clock"]);
+	assert.deepEqual(relayArgumentCompletions("reset show cl")?.map((i) => i.value), ["reset show clock"]);
+	assert.equal(relayArgumentCompletions("reset show clock "), null);
 });
+
+test("status.resetShow is countdown by default; a missing, corrupt or unknown value means countdown; the others keep their value", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	assert.equal(createSettings(file).resetShow(), "countdown");
+	writeFileSync(file, "garbage");
+	assert.equal(createSettings(file).resetShow(), "countdown");
+	for (const v of [{ resetShow: "CLOCK" }, { resetShow: "hours" }, { resetShow: 1 }, { resetShow: null }, "clock", {}]) { writeFileSync(file, JSON.stringify({ status: v })); assert.equal(createSettings(file).resetShow(), "countdown", JSON.stringify(v)); }
+	writeFileSync(file, JSON.stringify({ status: { resetShow: "clock", resetWhen: "near" } }));
+	const s = createSettings(file);
+	assert.deepEqual([s.resetShow(), s.resetWhen(), s.resetFormat()], ["clock", "near", "full"]);
+}));
+
+test("setResetShow persists status.resetShow next to the other status keys and unknown keys", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ other: 1, status: { usage: false, future: "x", resetFormat: "compact" } }));
+	const s = createSettings(file);
+	assert.equal(s.setResetShow("clock"), true);
+	assert.equal(s.resetShow(), "clock");
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, status: { usage: false, future: "x", resetFormat: "compact", resetShow: "clock" } });
+	const t = createSettings(file);
+	assert.deepEqual([t.resetShow(), t.resetFormat(), t.usageStatus()], ["clock", "compact", false]);
+}));
+
+test("/claude-relay reset show countdown|clock sets, repaints and names all three; invalid input warns and changes nothing", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	const s = createSettings(file);
+	const notes: [string, string | undefined][] = [];
+	let repaints = 0;
+	const run = (args: string) => runRelayCommand(args, s, { notify: (m, t) => notes.push([m, t]) }, undefined, undefined, () => repaints++);
+	run("reset show Clock");
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock", "info"]);
+	assert.equal(repaints, 1);
+	run("reset");
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock", "info"]);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock" } });
+	for (const bad of ["reset show", "reset show hours", "reset show full", "reset show clock now", "reset show always"]) {
+		run(bad);
+		assert.deepEqual(notes.pop(), [COMMAND_USAGE, "warning"], bad);
+	}
+	assert.equal(repaints, 1);
+	assert.equal(s.resetShow(), "clock");
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock" } });
+	run("reset show countdown");
+	assert.equal(s.resetShow(), "countdown");
+	assert.equal(repaints, 2);
+	assert.match(COMMAND_USAGE, /reset \[when always\|near\|never\] \[format full\|compact\] \[show countdown\|clock\] \| label/);
+}));
 
 test("status label is claude by default; a missing, corrupt or unknown status.label means claude; it persists next to the other status keys", () => inTmp((dir) => {
 	const file = join(dir, "s.json");
@@ -553,6 +605,6 @@ test("completions offer refresh (no arguments after it) and leave the other subc
 	assert.deepEqual(relayArgumentCompletions("ref")?.map((i) => i.value), ["refresh"]);
 	assert.equal(relayArgumentCompletions("refresh "), null);
 	assert.deepEqual(relayArgumentCompletions("status ")?.map((i) => i.value), ["status on", "status off"]);
-	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format"]);
+	assert.deepEqual(relayArgumentCompletions("reset ")?.map((i) => i.value), ["reset when", "reset format", "reset show"]);
 	assert.deepEqual(relayArgumentCompletions("hooks ")?.map((i) => i.value), ["hooks test", "hooks edit"]);
 });

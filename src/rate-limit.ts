@@ -4,7 +4,7 @@
 // and show a short footer status plus a warning when the state is not "allowed".
 
 import { paint, plain, themeOf, utilizationColor, type Segment } from "./footer-color.ts";
-import type { ResetFormat, ResetWhen, StatusLabel } from "./settings.ts";
+import type { ResetFormat, ResetShow, ResetWhen, StatusLabel } from "./settings.ts";
 
 const H = "anthropic-ratelimit-unified-";
 const WINDOWS: Record<string, string> = { five_hour: "5h", seven_day: "7d" };
@@ -84,15 +84,18 @@ const described = (status: string, severity: RateLimitDescription["severity"], s
 
 const resetMsOf = (v: string | undefined) => { const n = v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(n) ? n * 1000 : undefined; };
 
-/** When the footer shows reset times (`always`, only `near` a limit, or `never`) and how (`full` or `compact`). */
-export interface ResetOptions { when: ResetWhen; format: ResetFormat }
-export const DEFAULT_RESET: ResetOptions = { when: "always", format: "full" };
+/** When the footer shows reset times (`always`, only `near` a limit, or `never`), how (`full` or `compact`) and what they show (`show`: the `countdown`, the default, or the `clock` time). */
+export interface ResetOptions { when: ResetWhen; format: ResetFormat; show?: ResetShow }
+export const DEFAULT_RESET: ResetOptions = { when: "always", format: "full", show: "countdown" };
+
+/** The reset time as the footer words it: `in 52m` (countdown) or `at 17:01` (clock; another day adds the weekday). */
+const resetWhenText = (resetMs: number, nowMs: number, show: ResetShow | undefined) => (show === "clock" ? `at ${clock(resetMs, nowMs)}` : `in ${relative(resetMs - nowMs)}`);
 
 /**
  * Footer segments for the usage windows. A window `show` picks gets its own reset time (`(resets in 52m)` / `↻52m`),
  * colored `warning` while the state is a warning; a window without a reset time shows only its utilization.
  */
-function windowSegments(get: (name: string) => string | undefined, nowMs: number, show: (abbr: string) => boolean, format: ResetFormat, warn: boolean): { segments: Segment[][]; withReset: boolean } {
+function windowSegments(get: (name: string) => string | undefined, nowMs: number, show: (abbr: string) => boolean, format: ResetFormat, shows: ResetShow | undefined, warn: boolean): { segments: Segment[][]; withReset: boolean } {
 	let withReset = false;
 	const segments = ["5h", "7d"].flatMap((abbr) => {
 		const u = get(`${abbr}-utilization`), p = percent(u);
@@ -101,8 +104,7 @@ function windowSegments(get: (name: string) => string | undefined, nowMs: number
 		const ms = !show(abbr) ? undefined : resetMsOf(get(`${abbr}-reset`));
 		if (ms !== undefined) {
 			withReset = true;
-			const rel = relative(ms - nowMs);
-			const text = format === "compact" ? `↻${rel}` : `(resets in ${rel})`;
+			const text = format === "compact" ? `↻${shows === "clock" ? clock(ms, nowMs) : relative(ms - nowMs)}` : `(resets ${resetWhenText(ms, nowMs, shows)})`;
 			seg.push({ text: " " }, warn ? { text, color: "warning" } : { text });
 		}
 		return [seg];
@@ -115,7 +117,7 @@ export const LABEL_PREFIX: Record<StatusLabel, string> = { claude: "Claude", rel
 const prefixOf = (label: StatusLabel) => LABEL_PREFIX[label] ?? LABEL_PREFIX.claude;
 
 /**
- * `reset` chooses when (`always` by default, only `near` a limit, or `never`) and how (`full` by default, or `compact`) the footer shows
+ * `reset` chooses when (`always` by default, only `near` a limit, or `never`), how (`full` by default, or `compact`) and what (`show`: `countdown` by default, or `clock` time) the footer shows
  * each window's reset time. A reached limit always shows its reset time.
  * `label` chooses the footer prefix (default `claude`: `Claude 5h …`; `relay`: `⎍ 5h …`; `loop`: `🔁 5h …`; `asterisk`: `✳️ 5h …`; `star`: `✴️ 5h …`; `keycap`: `*️⃣ 5h …`). Pop-up messages always say Claude.
  */
@@ -131,16 +133,17 @@ export function describeRateLimitHeaders(headers: Record<string, string>, nowMs 
 	// `near`: only the windows near their own limit (their own status is not `allowed`); every window when none reports a status.
 	const statuses = ["5h", "7d"].map((abbr) => get(`${abbr}-status`)).filter((s) => s !== undefined);
 	const nearWindow = (abbr: string) => statuses.length === 0 || (get(`${abbr}-status`) ?? "allowed") !== "allowed";
-	const { segments: windows, withReset } = windowSegments(get, nowMs, (abbr) => show && (reset.when === "always" || nearWindow(abbr)), reset.format, warn);
+	const { segments: windows, withReset } = windowSegments(get, nowMs, (abbr) => show && (reset.when === "always" || nearWindow(abbr)), reset.format, reset.show, warn);
 	const resetSec = Number(get("reset"));
 	const resetMs = get("reset") && Number.isFinite(resetSec) ? resetSec * 1000 : undefined;
 	const resetRel = resetMs === undefined ? undefined : relative(resetMs - nowMs);
 	const resetText = resetMs === undefined ? "" : ` Resets in ${resetRel} (${clock(resetMs, nowMs)}).`;
+	const resetFooter = resetMs === undefined ? undefined : resetWhenText(resetMs, nowMs, reset.show);
 	const signature = `${status}|${claim ?? ""}|${get("reset") ?? ""}`;
 
 	if (status === "rejected") {
 		return described(status, "error", signature,
-			[{ text: `${prefix} limit reached${resetRel ? ` · resets in ${resetRel}` : ""}`, color: "error" }],
+			[{ text: `${prefix} limit reached${resetFooter ? ` · resets ${resetFooter}` : ""}`, color: "error" }],
 			`Claude usage limit reached${claimName ? ` (${claimName} window)` : ""}.${resetText} Requests will fail until then.`);
 	}
 	if (status === "allowed") {
@@ -148,7 +151,7 @@ export function describeRateLimitHeaders(headers: Record<string, string>, nowMs 
 	}
 	const claimPct = percent(get(`${claim === "seven_day" ? "7d" : "5h"}-utilization`));
 	// The overall reset time is only a fallback for when no window shows its own.
-	const parts = [...windows, ...(resetRel && show && !withReset ? [[{ text: `resets in ${resetRel}`, color: "warning" as const }]] : [])];
+	const parts = [...windows, ...(resetFooter && show && !withReset ? [[{ text: `resets ${resetFooter}`, color: "warning" as const }]] : [])];
 	return described(status, "warning", signature,
 		[{ text: `${prefix} ` }, ...(parts.length ? join(parts) : [{ text: status, color: "warning" as const }])],
 		`Claude usage warning${claimName ? ` (${claimName} window)` : ""}${claimPct ? `: ${claimPct} used` : ""}.${resetText}`);

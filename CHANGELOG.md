@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The footer's reset countdowns no longer freeze between responses: about every 60 seconds the relay repaints the usage line from the last usage it saw, counting the reset times from the current time (percentages stay those of the last response). It repaints only when usage was seen and **Usage in status bar** is on (never the login line), stops at session shutdown and when the extension is reloaded (`/reload`, `/new`), and never keeps the process alive.
 - `/claude-relay refresh` repaints the usage line now; with no usage seen yet it says so, and with the usage line off it says that instead. Listed in the command description, the usage text and the argument completions.
+- Reset times in the footer can show the clock time instead of a countdown: `/claude-relay reset show clock` (or **Reset time shows** in `/claude-relay settings`, next to **Reset time format**) turns `(resets in 52m)` into `(resets at 17:01)` and `↻52m` into `↻17:01`; a reset on another day also shows the weekday (`Wed 09:00`). The reached-limit footer (`Claude limit reached · resets at 17:01`) and a warning's reset fallback follow it; the pop-up messages are unchanged. `countdown` is the default, so nothing changes unless you opt in. Saved as `status.resetShow` in `claude-relay-settings.json`; `/claude-relay reset` now names all three reset settings (`always, full, countdown`).
 
 ## 0.9.0
 

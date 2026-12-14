@@ -1,7 +1,7 @@
 // `/claude-relay settings` opens a settings menu in Pi's own /settings style (pi-tui `SettingsList`).
 // No runtime Pi imports here: the pi-tui pieces are loaded lazily (`loadTuiLib`) and injected, so the item list and the
 // toggle handling are unit-testable without a terminal, and a Pi without a usable TUI falls back to the text command.
-import { RESET_FORMATS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetWhen, type Settings, type StatusLabel } from "./settings.ts";
+import { RESET_FORMATS, RESET_SHOWS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetShow, type ResetWhen, type Settings, type StatusLabel } from "./settings.ts";
 import { statsText, type Stats } from "./stats.ts";
 import type { Timing } from "./timing.ts";
 
@@ -33,7 +33,7 @@ export async function loadTuiLib(): Promise<TuiLib> {
 	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any };
 }
 
-export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", label: "status.label", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
+export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
 const onOff = (on: boolean) => (on ? "on" : "off");
 
 export interface MenuDeps {
@@ -69,6 +69,7 @@ export function menuItems(d: MenuDeps, truncate: TuiLib["truncateToWidth"], clos
 		{ id: MENU_IDS.usage, label: "Usage in status bar", description: "Show Claude usage (5h / 7d) in the footer status. Off shows the login line instead; pop-ups are not affected.", currentValue: onOff(d.settings.usageStatus()), values: ["on", "off"] },
 		{ id: MENU_IDS.resetWhen, label: "Reset time in status bar", description: "When each usage window shows when it resets: always, only near a limit, or never. A reached limit always shows it.", currentValue: d.settings.resetWhen(), values: [...RESET_WHENS] },
 		{ id: MENU_IDS.resetFormat, label: "Reset time format", description: "full \"5h 63% (resets in 52m)\" or compact \"5h 63% ↻52m\".", currentValue: d.settings.resetFormat(), values: [...RESET_FORMATS] },
+		{ id: MENU_IDS.resetShow, label: "Reset time shows", description: "What a reset time shows: countdown \"(resets in 52m)\" / \"↻52m\", or clock \"(resets at 17:01)\" / \"↻17:01\" (local time; another day adds the weekday).", currentValue: d.settings.resetShow(), values: [...RESET_SHOWS] },
 		{ id: MENU_IDS.label, label: "Status bar label", description: "Prefix of the usage line: claude \"Claude 5h …\", relay \"⎍ 5h …\", loop \"🔁 5h …\", asterisk \"✳️ 5h …\", star \"✴️ 5h …\", or keycap \"*️⃣ 5h …\".", currentValue: d.settings.statusLabel(), values: [...STATUS_LABELS] },
 		{ id: MENU_IDS.timing, label: "Latency timing", description: `Record per-request latency (no prompt text) to ${d.timing?.file ?? "<agent home>/claude-relay-timing.jsonl"}. Off by default.`, currentValue: onOff(d.settings.timing()), values: ["on", "off"] },
 		{ id: MENU_IDS.keepalive, label: "Cache keepalive", description: `Keep claude's prompt cache warm while a session is idle: a ping every ${keepalive.intervalMinutes} min, up to ${keepalive.maxIdleMinutes} min. Off by default.`, currentValue: onOff(keepalive.enabled), values: ["on", "off"] },
@@ -95,6 +96,7 @@ export function applyMenuChange(id: string, value: string, settings: Settings): 
 	if (id === MENU_IDS.label) return (STATUS_LABELS as readonly string[]).includes(value) ? settings.setStatusLabel(value as StatusLabel) : undefined;
 	if (id === MENU_IDS.resetWhen) return (RESET_WHENS as readonly string[]).includes(value) ? settings.setResetWhen(value as ResetWhen) : undefined;
 	if (id === MENU_IDS.resetFormat) return (RESET_FORMATS as readonly string[]).includes(value) ? settings.setResetFormat(value as ResetFormat) : undefined;
+	if (id === MENU_IDS.resetShow) return (RESET_SHOWS as readonly string[]).includes(value) ? settings.setResetShow(value as ResetShow) : undefined;
 	if (value !== "on" && value !== "off") return undefined;
 	const on = value === "on";
 	if (id === MENU_IDS.timing) return settings.setTiming(on);
@@ -129,7 +131,7 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 				(id, value) => {
 					let saved: boolean | undefined;
 					try { saved = applyMenuChange(id, value, d.settings); } catch { saved = false; }
-					if ((id === MENU_IDS.usage || id === MENU_IDS.resetWhen || id === MENU_IDS.resetFormat || id === MENU_IDS.label) && saved !== undefined) { try { d.onUsageStatus?.(); } catch { /* the footer must never break the menu */ } }
+					if ((id === MENU_IDS.usage || id === MENU_IDS.resetWhen || id === MENU_IDS.resetFormat || id === MENU_IDS.resetShow || id === MENU_IDS.label) && saved !== undefined) { try { d.onUsageStatus?.(); } catch { /* the footer must never break the menu */ } }
 					if (saved === false) { try { ui.notify?.("Could not save the setting; it applies until Pi restarts.", "warning"); } catch { /* ignore */ } }
 				},
 				() => done(undefined),

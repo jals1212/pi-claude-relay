@@ -52,9 +52,13 @@ export const RESET_WHENS: readonly ResetWhen[] = ["always", "near", "never"];
 /** How each usage window's reset time shows in the footer: `(resets in 52m)` or `↻52m`. */
 export type ResetFormat = "full" | "compact";
 export const RESET_FORMATS: readonly ResetFormat[] = ["full", "compact"];
+/** What each usage window's reset time shows in the footer: the time left (`52m`, the default) or the local clock time it resets (`17:01`; another day adds the weekday). */
+export type ResetShow = "countdown" | "clock";
+export const RESET_SHOWS: readonly ResetShow[] = ["countdown", "clock"];
 const oneOf = <T extends string>(values: readonly T[]) => (v: unknown): v is T => typeof v === "string" && (values as readonly string[]).includes(v);
 const isResetWhen = oneOf(RESET_WHENS);
 const isResetFormat = oneOf(RESET_FORMATS);
+const isResetShow = oneOf(RESET_SHOWS);
 
 /** Shown always and in full by default: a missing, unreadable or unknown `status.resetWhen` / `status.resetFormat` means the default. */
 function toResetWhen(raw: Record<string, unknown>): ResetWhen {
@@ -64,6 +68,12 @@ function toResetWhen(raw: Record<string, unknown>): ResetWhen {
 function toResetFormat(raw: Record<string, unknown>): ResetFormat {
 	const s = isObj(raw.status) ? raw.status : {};
 	return isResetFormat(s.resetFormat) ? s.resetFormat : "full";
+}
+
+/** A countdown by default: a missing, unreadable or unknown `status.resetShow` means `countdown`. */
+function toResetShow(raw: Record<string, unknown>): ResetShow {
+	const s = isObj(raw.status) ? raw.status : {};
+	return isResetShow(s.resetShow) ? s.resetShow : "countdown";
 }
 
 /** The footer usage line's prefix: the word `Claude`, the relay symbol `⎍`, the loop `🔁`, or the emoji asterisks `✳️`, `✴️` and `*️⃣` (with U+FE0F so they always draw as emoji). */
@@ -129,6 +139,10 @@ export interface Settings {
 	resetFormat(): ResetFormat;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
 	setResetFormat(format: ResetFormat): boolean;
+	/** What the usage windows' reset times show in the footer status: `countdown` (default) or `clock` time. Read on every response. */
+	resetShow(): ResetShow;
+	/** Updates the in-memory value and persists; returns false when the file could not be written. */
+	setResetShow(show: ResetShow): boolean;
 	/** The usage line's prefix in the footer status (default `claude`). Read on every response. */
 	statusLabel(): StatusLabel;
 	/** Updates the in-memory value and persists; returns false when the file could not be written. */
@@ -165,6 +179,7 @@ export function createSettings(file: string): Settings {
 	let usageStatus = toUsageStatus(loaded);
 	let resetWhen = toResetWhen(loaded);
 	let resetFormat = toResetFormat(loaded);
+	let resetShow = toResetShow(loaded);
 	let statusLabel = toStatusLabel(loaded);
 	let hooks = toHooks(loaded);
 	/**
@@ -233,6 +248,14 @@ export function createSettings(file: string): Settings {
 				(merged) => { resetFormat = toResetFormat(merged); },
 			);
 		},
+		resetShow: () => resetShow,
+		setResetShow(show) {
+			resetShow = show;
+			return persist(
+				(raw) => ({ ...raw, status: { ...(isObj(raw.status) ? raw.status : {}), resetShow: show } }),
+				(merged) => { resetShow = toResetShow(merged); },
+			);
+		},
 		statusLabel: () => statusLabel,
 		setStatusLabel(label) {
 			statusLabel = label;
@@ -268,10 +291,10 @@ export function createSettings(file: string): Settings {
 
 export const notifyStateLine = (n: NotifySettings) => `Claude relay notifications: warning ${n.warning ? "on" : "off"}, limit ${n.limit ? "on" : "off"}`;
 export const usageStatusStateLine = (on: boolean) => `Claude relay usage in status bar: ${on ? "on" : "off"}`;
-export const resetStateLine = (when: ResetWhen, format: ResetFormat) => `Claude relay reset time in status bar: ${when}, ${format}`;
+export const resetStateLine = (when: ResetWhen, format: ResetFormat, show: ResetShow) => `Claude relay reset time in status bar: ${when}, ${format}, ${show}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 interface NotifyUi { notify?(message: string, type?: "info" | "warning" | "error"): void }
 
@@ -316,11 +339,11 @@ export function runRelayCommand(args: string, settings: Settings, ui: NotifyUi |
 			: "Claude relay: usage in the status bar is off; turn it on with /claude-relay status on.", "info");
 	}
 	if (cmd === "reset") {
-		const state = () => resetStateLine(settings.resetWhen(), settings.resetFormat());
+		const state = () => resetStateLine(settings.resetWhen(), settings.resetFormat(), settings.resetShow());
 		if (kind === undefined) return say(state(), "info");
-		const valid = rest.length === 0 && ((kind === "when" && isResetWhen(value)) || (kind === "format" && isResetFormat(value)));
+		const valid = rest.length === 0 && ((kind === "when" && isResetWhen(value)) || (kind === "format" && isResetFormat(value)) || (kind === "show" && isResetShow(value)));
 		if (!valid) return say(COMMAND_USAGE, "warning");
-		const saved = kind === "when" ? settings.setResetWhen(value as ResetWhen) : settings.setResetFormat(value as ResetFormat);
+		const saved = kind === "when" ? settings.setResetWhen(value as ResetWhen) : kind === "format" ? settings.setResetFormat(value as ResetFormat) : settings.setResetShow(value as ResetShow);
 		try { onUsageStatus?.(); } catch { /* the footer must never break a command */ }
 		say(state(), "info");
 		if (!saved) say("Could not save the setting; it applies until Pi restarts.", "warning");
@@ -355,9 +378,10 @@ export function relayArgumentCompletions(prefix: string): { value: string; label
 	const options = parts.length === 0 ? ["stats", "settings", "notify", "timing", "status", "refresh", "reset", "label", "keepalive", "hooks"]
 		: parts.length === 1 && parts[0] === "hooks" ? ["test", "edit"]
 		: parts.length === 1 && (parts[0] === "timing" || parts[0] === "status" || parts[0] === "keepalive") ? ["on", "off"]
-		: parts.length === 1 && parts[0] === "reset" ? ["when", "format"]
+		: parts.length === 1 && parts[0] === "reset" ? ["when", "format", "show"]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "when" ? [...RESET_WHENS]
 		: parts.length === 2 && parts[0] === "reset" && parts[1] === "format" ? [...RESET_FORMATS]
+		: parts.length === 2 && parts[0] === "reset" && parts[1] === "show" ? [...RESET_SHOWS]
 		: parts.length === 1 && parts[0] === "label" ? [...STATUS_LABELS]
 		: parts.length === 1 && parts[0] === "notify" ? ["warning", "limit"]
 		: parts.length === 2 && parts[0] === "notify" && (parts[1] === "warning" || parts[1] === "limit") ? ["on", "off"]

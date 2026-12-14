@@ -61,7 +61,7 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 `/claude-relay settings` opens a settings menu in the style of Pi's `/settings` (Enter or Space toggles, Esc closes; the mouse wheel scrolls and a click selects, as in `/settings`). Each change is saved at once, per Pi space, exactly like the text commands below:
 
 - **Usage warning pop-up** and **Usage limit pop-up** (see [Notifications](#notifications)),
-- **Usage in status bar**, **Reset time in status bar**, **Reset time format** and **Status bar label** (see [Usage in the status bar](#usage-in-the-status-bar)),
+- **Usage in status bar**, **Reset time in status bar**, **Reset time format**, **Reset time shows** and **Status bar label** (see [Usage in the status bar](#usage-in-the-status-bar)),
 - **Latency timing** (see [Latency timing](#latency-timing); its description shows the log file),
 - **Cache keepalive** (see [Cache keepalive](#cache-keepalive); its description shows the ping interval and idle limit),
 - **Hooks**, the number of configured hooks; Enter closes the menu and opens the [hooks editor](#hooks-editor),
@@ -90,6 +90,7 @@ The menu and the text subcommands save to one file per Pi space, `<agent home>/c
 | `status.usage` | `true` | `/claude-relay status on\|off` | Usage in the footer status; off shows the login line |
 | `status.resetWhen` | `"always"` | `/claude-relay reset when always\|near\|never` | When the footer shows each usage window's reset time |
 | `status.resetFormat` | `"full"` | `/claude-relay reset format full\|compact` | How the footer shows each usage window's reset time |
+| `status.resetShow` | `"countdown"` | `/claude-relay reset show countdown\|clock` | Whether a reset time shows as a countdown (`52m`) or as the local clock time (`17:01`) |
 | `status.label` | `"claude"` | `/claude-relay label claude\|relay\|loop\|asterisk\|star\|keycap` | Prefix of the footer usage line: `Claude`, `⎍`, `🔁`, `✳️`, `✴️` or `*️⃣` |
 | `timing` | `false` | `/claude-relay timing on\|off` | Latency timing log (`claude-relay-timing.jsonl`) |
 | `keepalive.enabled` | `false` | `/claude-relay keepalive on\|off` | Cache keepalive pings while a session is idle (see [Cache keepalive](#cache-keepalive)) |
@@ -127,18 +128,20 @@ After each response the footer shows your Claude usage and when each window rese
 
 The change applies immediately, without restarting Pi. It is saved per Pi space in `<agent home>/claude-relay-settings.json` (`{ "status": { "usage": false } }`); a missing or unreadable file or field means on, and `notify`, `timing` and unknown keys are kept. Only the footer is affected: the usage warning and limit pop-ups (see [Notifications](#notifications)) and Pi's automatic retries stay the same.
 
-Two settings shape each window's reset time: **Reset time in status bar** chooses *when* it shows, **Reset time format** *how*:
+Three settings shape each window's reset time: **Reset time in status bar** chooses *when* it shows, **Reset time format** *how*, and **Reset time shows** *what* (a countdown or a clock time):
 
 ```
-/claude-relay reset                  # show both (always, full)
+/claude-relay reset                  # show all three (always, full, countdown)
 /claude-relay reset when always      # Claude 5h 48% (resets in 52m) · 7d 73% (resets in 8h 12m)   (default)
 /claude-relay reset when near        # Claude 5h 48% · 7d 73%, and near a limit: Claude 5h 91% (resets in 40m) · 7d 73%
 /claude-relay reset when never       # Claude 5h 48% · 7d 73%, even near a limit
 /claude-relay reset format full      # (resets in 52m)   (default)
 /claude-relay reset format compact   # ↻52m
+/claude-relay reset show countdown   # in 52m   (default)
+/claude-relay reset show clock       # at 17:01: (resets at 17:01) in full, ↻17:01 in compact
 ```
 
-"Near a limit" is Claude's warning state (`allowed_warning`), the one that also brings the usage warning pop-up; with `near` only the window near its own limit shows its reset time (every window when Claude does not report a per-window status). Both apply at once and are saved as `{ "status": { "resetWhen": "near", "resetFormat": "compact" } }`; a missing or unknown value means the default. The reset times count from the last response and are recomputed whenever the footer is repainted (after a response or a settings change). A window without a reset time shows only its utilization. Near a limit the reset part is colored `warning`; when no window reports its own reset time, the overall one is shown instead (`Claude 5h 91% · resets in 40m`). A reached limit always reads `Claude limit reached · resets in …`, whatever these settings say. With **Usage in status bar** off they have no effect.
+"Near a limit" is Claude's warning state (`allowed_warning`), the one that also brings the usage warning pop-up; with `near` only the window near its own limit shows its reset time (every window when Claude does not report a per-window status). `clock` shows the local time the window resets (`Claude 5h 48% (resets at 17:01) · 7d 73% ↻Wed 09:00` in compact); a reset on another day also shows the weekday (`Wed 09:00`), and the time follows your locale's clock. It also words the reached-limit footer (`Claude limit reached · resets at 17:01`) and the reset fallback of a warning (`Claude 5h 91% · resets at 17:01`); the pop-up messages are unchanged. All three apply at once and are saved as `{ "status": { "resetWhen": "near", "resetFormat": "compact", "resetShow": "clock" } }`; a missing or unknown value means the default. The reset times count from the last response and are recomputed whenever the footer is repainted (after a response or a settings change). A window without a reset time shows only its utilization. Near a limit the reset part is colored `warning`; when no window reports its own reset time, the overall one is shown instead (`Claude 5h 91% · resets in 40m`). A reached limit always shows its reset time (`Claude limit reached · resets in …`, or `resets at …` with `clock`), whatever the when and format settings say. With **Usage in status bar** off they have no effect.
 
 **Status bar label** in the menu (or `/claude-relay label`) chooses the prefix of the usage line:
 
@@ -287,7 +290,7 @@ There is no measurable cost: when it is off, a request pays one boolean check an
 - **Idle sessions can stay warm.** With `/claude-relay keepalive on`, a session left idle sends a tiny request through a throwaway fork of its `claude` session every ~55 minutes (at most for 3 h), so Anthropic's one-hour prompt cache does not expire between your messages. See [Cache keepalive](#cache-keepalive) for what it costs; it is off by default.
 - **Pi's transcript is the source of truth.** The relay never reads Claude Code session files; they only let a replaced process pick up where the previous one stopped.
 - **Footer status.** From session start the footer shows the relay and the space's login (`✓ Claude relay · subscription`, `✓ Claude relay · API key`, or `✗ Claude relay · no Anthropic login in this space (/login)`). Footer colors follow Pi's theme: the `✓` lines stay uncolored, the `✗` line is `error`; when no theme is available the footer is plain text. Hosts that draw extension statuses in their own panel (Gentle Shell's INTEGRATIONS panel, for example) may show these lines without the colors.
-- **Rate limits.** Claude's `rate_limit_event` is exposed to Pi as `anthropic-ratelimit-unified-*` response headers, shown in the footer unless switched off with `/claude-relay status off` (`Claude 5h 16% (resets in 52m) · 7d 15% (resets in 8h 12m)`, the reset times shaped by `/claude-relay reset when|format`, each window colored by its utilization like Pi's own context-usage footer: `error` above 90 %, `warning` above 70 %, otherwise `success`; `Claude limit reached · …` is `error`, and the reset part of a warning is `warning`), and limit errors are worded so Pi's retry logic recognizes them: a transient rate limit (`429 rate limit: …`) is retried with Pi's backoff, while an exhausted usage window (`429 quota exceeded: You've hit your 5-hour limit · …`, or any error after a `rejected` rate-limit event for the same request) fails at once instead of being retried until the window resets.
+- **Rate limits.** Claude's `rate_limit_event` is exposed to Pi as `anthropic-ratelimit-unified-*` response headers, shown in the footer unless switched off with `/claude-relay status off` (`Claude 5h 16% (resets in 52m) · 7d 15% (resets in 8h 12m)`, the reset times shaped by `/claude-relay reset when|format|show`, each window colored by its utilization like Pi's own context-usage footer: `error` above 90 %, `warning` above 70 %, otherwise `success`; `Claude limit reached · …` is `error`, and the reset part of a warning is `warning`), and limit errors are worded so Pi's retry logic recognizes them: a transient rate limit (`429 rate limit: …`) is retried with Pi's backoff, while an exhausted usage window (`429 quota exceeded: You've hit your 5-hour limit · …`, or any error after a `rejected` rate-limit event for the same request) fails at once instead of being retried until the window resets.
 - **Tool schemas.** Top-level `anyOf`/`oneOf`/`allOf` tool schemas are flattened into one object schema that Claude accepts.
 
 ## Limitations

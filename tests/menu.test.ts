@@ -275,13 +275,57 @@ test("openRelayMenu: changing either reset setting repaints the footer at once",
 	} finally { r.done(); }
 });
 
+test("menu: 'Reset time shows' cycles countdown/clock, countdown by default, right after the reset format", () => {
+	const r = rig();
+	try {
+		let items = menuItems(r.deps, truncate);
+		const i = items.findIndex((x) => x.id === MENU_IDS.resetShow);
+		assert.equal(MENU_IDS.resetShow, "status.resetShow");
+		assert.deepEqual([items[i].label, items[i].currentValue, items[i].values], ["Reset time shows", "countdown", ["countdown", "clock"]]);
+		assert.match(items[i].description ?? "", /countdown/);
+		assert.match(items[i].description ?? "", /clock/);
+		assert.equal(items[i - 1].id, MENU_IDS.resetFormat);
+		assert.equal(items[i + 1].id, MENU_IDS.label);
+		r.settings.setResetShow("clock");
+		items = menuItems(r.deps, truncate);
+		assert.equal(items[i].currentValue, "clock");
+	} finally { r.done(); }
+});
+
+test("applyMenuChange sets reset show and persists it; other items' values are rejected, and the other reset items are unaffected", () => {
+	const r = rig();
+	try {
+		assert.equal(applyMenuChange(MENU_IDS.resetShow, "clock", r.settings), true);
+		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { status: { resetShow: "clock" } });
+		assert.equal(applyMenuChange(MENU_IDS.resetShow, "full", r.settings), undefined);
+		assert.equal(applyMenuChange(MENU_IDS.resetShow, "on", r.settings), undefined);
+		assert.equal(applyMenuChange(MENU_IDS.resetFormat, "clock", r.settings), undefined);
+		assert.equal(applyMenuChange(MENU_IDS.resetWhen, "clock", r.settings), undefined);
+		assert.equal(createSettings(r.file).resetShow(), "clock");
+		assert.equal(r.settings.resetShow(), "clock");
+	} finally { r.done(); }
+});
+
+test("openRelayMenu: changing reset show repaints the footer at once, also when the save fails", async () => {
+	const r = rig();
+	try {
+		const seen: string[] = [];
+		await openRelayMenu(r.ctx, { ...r.deps, onUsageStatus: () => seen.push(r.settings.resetShow()) });
+		FakeList.last.onChange(MENU_IDS.resetShow, "clock");
+		FakeList.last.onChange(MENU_IDS.resetShow, "countdown");
+		FakeList.last.onChange(MENU_IDS.resetShow, "bogus");
+		assert.deepEqual(seen, ["clock", "countdown"]);
+		assert.deepEqual(r.notes, []);
+	} finally { r.done(); }
+});
+
 test("menu: 'Status bar label' cycles claude/relay/loop/asterisk/star/keycap, claude by default, after the reset format; changing it repaints", async () => {
 	const r = rig();
 	try {
 		const items = menuItems(r.deps, truncate);
 		const i = items.findIndex((x) => x.id === MENU_IDS.label);
 		assert.deepEqual([items[i].label, items[i].currentValue, items[i].values], ["Status bar label", "claude", ["claude", "relay", "loop", "asterisk", "star", "keycap"]]);
-		assert.equal(items[i - 1].id, MENU_IDS.resetFormat);
+		assert.equal(items[i - 1].id, MENU_IDS.resetShow);
 		assert.equal(applyMenuChange(MENU_IDS.label, "icon", r.settings), undefined);
 		const seen: string[] = [];
 		await openRelayMenu(r.ctx, { ...r.deps, onUsageStatus: () => seen.push(r.settings.statusLabel()) });

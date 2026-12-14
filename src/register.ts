@@ -117,7 +117,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	// The login line (session start) and the usage line share one status id: the handler restores the login line when the usage switch goes off.
 	let lastLogin: Segment[] | undefined;
 	const showLogin = (ctx: any) => { lastLogin = showLoginStatus(ctx, lastLogin); };
-	const rateLimit = createRateLimitHandler({ now: deps.now, notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat() }), statusLabel: () => settings.statusLabel(), login: showLogin });
+	const rateLimit = createRateLimitHandler({ now: deps.now, notifications: () => settings.notify(), usageStatus: () => settings.usageStatus(), reset: () => ({ when: settings.resetWhen(), format: settings.resetFormat(), show: settings.resetShow() }), statusLabel: () => settings.statusLabel(), login: showLogin });
 	// Hooks (`hooks.quotaLimit`): an exhausted quota is remembered from the response headers and its Pi commands run once Pi is idle.
 	const hooks = createHooks({
 		hooks: () => settings.hooks(),
@@ -146,7 +146,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	}) as any);
 	pi.on("agent_settled" as any, ((_event: any, ctx: any) => { try { hooks.settled(ctx); } catch { /* ignore */ } }) as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
+		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
 			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks, () => rateLimit.repaint(ctx as any));
