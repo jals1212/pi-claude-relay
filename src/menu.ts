@@ -1,6 +1,7 @@
 // `/claude-relay settings` opens a settings menu in Pi's own /settings style (pi-tui `SettingsList`).
 // No runtime Pi imports here: the pi-tui pieces are loaded lazily (`loadTuiLib`) and injected, so the item list and the
 // toggle handling are unit-testable without a terminal, and a Pi without a usable TUI falls back to the text command.
+import { createStandardMenu } from "./menu-standard.ts";
 import { normalizeShortcut, RESET_FORMATS, RESET_SHOWS, RESET_WHENS, STATUS_LABELS, type NotifyKind, type ResetFormat, type ResetShow, type ResetWhen, type Settings, type ShortcutAction, type StatusLabel } from "./settings.ts";
 import { statsText, type Stats } from "./stats.ts";
 import type { Timing } from "./timing.ts";
@@ -27,6 +28,8 @@ export interface TuiLib {
 	truncateToWidth(text: string, width: number, ellipsis?: string): string;
 	/** pi-tui's key parser (`"\x12"` → `"ctrl+r"`); the shortcut screens capture keys with it. Missing: they say they cannot capture keys. */
 	parseKey?(data: string): string | undefined;
+	/** pi-tui's key matcher (`matchesKey("\r", "enter")`); the menu uses it to tell Enter (save) from Space (preview). Missing: raw "\r" / "\n" is Enter. */
+	matchesKey?(data: string, keyId: string): boolean;
 	/** pi-tui's key-release test (Kitty keyboard protocol); a release is ignored by the shortcut screens. */
 	isKeyRelease?(data: string): boolean;
 }
@@ -34,7 +37,7 @@ export interface TuiLib {
 /** Loads the TUI pieces from the host Pi; a failure means "no menu" (the caller falls back to text). */
 export async function loadTuiLib(): Promise<TuiLib> {
 	const [tui, pi] = await Promise.all([import("@earendil-works/pi-tui"), import("@earendil-works/pi-coding-agent")]);
-	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any, parseKey: tui.parseKey as any, isKeyRelease: tui.isKeyRelease as any };
+	return { SettingsList: tui.SettingsList as any, truncateToWidth: tui.truncateToWidth as any, getSettingsListTheme: pi.getSettingsListTheme as any, parseKey: tui.parseKey as any, matchesKey: tui.matchesKey as any, isKeyRelease: tui.isKeyRelease as any };
 }
 
 export const MENU_IDS = { warning: "notify.warning", limit: "notify.limit", usage: "status.usage", resetWhen: "status.resetWhen", resetFormat: "status.resetFormat", resetShow: "status.resetShow", label: "status.label", refreshShortcut: "shortcuts.refresh", statusShortcut: "shortcuts.status", timing: "timing", keepalive: "keepalive", hooks: "hooks", stats: "stats" } as const;
@@ -179,25 +182,32 @@ export async function openRelayMenu(ctx: MenuCtx | undefined, d: MenuDeps): Prom
 		const deps: MenuDeps = { ...d, notify: d.notify ?? ((message, type) => ui.notify?.(message, type)) };
 		await ui.custom!((tui, theme, _keybindings, done) => {
 			const items = menuItems(deps, lib.truncateToWidth, () => { editHooks = true; done(undefined); }, lib);
-			const list = new lib.SettingsList(
-				items, Math.min(items.length + 2, 15), lib.getSettingsListTheme(),
-				(id, value) => {
-					let saved: boolean | undefined;
-					try { saved = applyMenuChange(id, value, d.settings); } catch { saved = false; }
-					if ((id === MENU_IDS.usage || id === MENU_IDS.resetWhen || id === MENU_IDS.resetFormat || id === MENU_IDS.resetShow || id === MENU_IDS.label) && saved !== undefined) { try { d.onUsageStatus?.(); } catch { /* the footer must never break the menu */ } }
-					if (saved === false) { try { ui.notify?.("Could not save the setting; it applies until Pi restarts.", "warning"); } catch { /* ignore */ } }
-				},
-				() => done(undefined),
-			);
+			const listTheme: any = lib.getSettingsListTheme();
+			// Menu standard (src/menu-standard.ts): Space previews a value, Enter saves it; `save` is what the list's own onChange did before.
+			const save = (id: string, value: string) => {
+				let saved: boolean | undefined;
+				try { saved = applyMenuChange(id, value, d.settings); } catch { saved = false; }
+				if ((id === MENU_IDS.usage || id === MENU_IDS.resetWhen || id === MENU_IDS.resetFormat || id === MENU_IDS.resetShow || id === MENU_IDS.label) && saved !== undefined) { try { d.onUsageStatus?.(); } catch { /* the footer must never break the menu */ } }
+				if (saved === false) { try { ui.notify?.("Could not save the setting; it applies until Pi restarts.", "warning"); } catch { /* ignore */ } }
+			};
+			const list = createStandardMenu({
+				items,
+				createList: (view, onChange, onCancel) => new lib.SettingsList(view, Math.min(view.length + 2, 15), listTheme, onChange, onCancel),
+				onSave: save,
+				onCancel: () => done(undefined),
+				// pi-tui's own Enter test when it is available (it also knows the Kitty protocol's Enter); otherwise raw "\r" / "\n".
+				isEnter: lib.matchesKey ? (data) => { try { return lib.matchesKey!(data, "enter"); } catch { return false; } } : undefined,
+				hint: (text) => (typeof listTheme?.hint === "function" ? listTheme.hint(text) : text),
+			});
 			const title = "Claude relay settings";
 			return {
-				capturesViewportInput: list.capturesViewportInput,
+				get capturesViewportInput() { return list.capturesViewportInput; },
 				render: (width: number) => [theme?.fg ? theme.fg("accent", theme.bold ? theme.bold(title) : title) : title, "", ...list.render(width)],
 				invalidate: () => list.invalidate(),
-				handleInput: (data: string) => { list.handleInput?.(data); tui?.requestRender?.(); },
-				// Wheel scroll and click-to-select reach the list as in Pi's own /settings. The TUI redraws from the returned result
-				// (move/hover default to no redraw), so no render is requested here: pointer moves stay free.
-				handleMouse: (event: unknown) => list.handleMouse?.(event),
+				handleInput: (data: string) => { list.handleInput(data); tui?.requestRender?.(); },
+				// Wheel scroll and click-to-select reach the list as in Pi's own /settings (a click on an on/off item previews it, like Space).
+				// The TUI redraws from the returned result (move/hover default to no redraw), so no render is requested here: pointer moves stay free.
+				handleMouse: (event: unknown) => list.handleMouse(event),
 			};
 		});
 		if (editHooks) { try { await d.editHooks?.(); } catch { /* the editor reports its own problems; it never breaks the menu */ } }
