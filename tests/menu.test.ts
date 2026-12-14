@@ -15,9 +15,9 @@ class FakeList {
 	static last: FakeList;
 	capturesViewportInput = true;
 	inputs: string[] = [];
-	items: MenuItem[]; maxVisible: number; theme: unknown; onChange: (id: string, v: string) => void; onCancel: () => void;
-	constructor(items: MenuItem[], maxVisible: number, theme: unknown, onChange: (id: string, v: string) => void, onCancel: () => void) {
-		this.items = items; this.maxVisible = maxVisible; this.theme = theme; this.onChange = onChange; this.onCancel = onCancel; FakeList.last = this;
+	items: MenuItem[]; maxVisible: number; theme: unknown; onChange: (id: string, v: string) => void; onCancel: () => void; options: unknown;
+	constructor(items: MenuItem[], maxVisible: number, theme: unknown, onChange: (id: string, v: string) => void, onCancel: () => void, options?: unknown) {
+		this.items = items; this.maxVisible = maxVisible; this.theme = theme; this.onChange = onChange; this.onCancel = onCancel; this.options = options; FakeList.last = this;
 	}
 	render(width: number) { return this.items.map((i) => `${i.label}: ${i.currentValue}`.slice(0, width)); }
 	invalidate() {}
@@ -31,8 +31,8 @@ class PiLikeList {
 	capturesViewportInput = true;
 	selectedIndex = 0;
 	sub: any = null; subIndex = 0;
-	items: MenuItem[]; onChange: (id: string, v: string) => void; onCancel: () => void;
-	constructor(items: MenuItem[], _max: number, _theme: unknown, onChange: (id: string, v: string) => void, onCancel: () => void) { this.items = items; this.onChange = onChange; this.onCancel = onCancel; PiLikeList.last = this; }
+	items: MenuItem[]; onChange: (id: string, v: string) => void; onCancel: () => void; options: unknown;
+	constructor(items: MenuItem[], _max: number, _theme: unknown, onChange: (id: string, v: string) => void, onCancel: () => void, options?: unknown) { this.items = items; this.onChange = onChange; this.onCancel = onCancel; this.options = options; PiLikeList.last = this; }
 	render(width: number) { return this.sub ? this.sub.render(width) : [...this.items.map((i, n) => `${n === this.selectedIndex ? ">" : " "} ${i.label}: ${i.currentValue}`), "", "  enter/space to change · escape to cancel"]; }
 	invalidate() {}
 	handleInput(d: string) {
@@ -589,105 +589,85 @@ test("openRelayMenu wires the shortcut screens to pi-tui's key parser and the UI
 	} finally { r.done(); }
 });
 
-// Menu standard (S6): ↑↓ move · Space previews without saving · Enter saves · "(Enter to save)" · moving or Esc discards.
+// Pi's own /settings behavior (S7): the stock SettingsList with type-to-search; Enter and Space both change a value and save it at once.
 const DOWN = "\x1b[B", UP = "\x1b[A", ENTER = "\r", ESC = "\x1b";
 const rowOf = (c: any, label: string): string => c.render(80).find((l: string) => l.includes(`${label}:`));
 
-test("standard: Space on an on/off item previews it with '(Enter to save)': nothing is saved, no footer repaint, no warning", async () => {
+test("stock: the list is built with type-to-search on, like Pi's /settings", async () => {
 	const r = rig();
 	try {
-		const repaints: number[] = [];
-		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib, onUsageStatus: () => repaints.push(1) });
-		const c = r.component();
-		c.handleInput(DOWN); c.handleInput(DOWN); // Usage in status bar (on by default)
-		c.handleInput(" ");
-		assert.equal(rowOf(c, "Usage in status bar"), "> Usage in status bar: off (Enter to save)");
-		assert.equal(r.settings.usageStatus(), true);
-		assert.equal(existsSync(r.file), false, "the settings file is not written by a preview");
-		assert.deepEqual(repaints, []);
-		assert.deepEqual(r.notes, []);
-		assert.equal(r.closed(), 0);
+		await openRelayMenu(r.ctx, r.deps);
+		assert.deepEqual(FakeList.last.options, { enableSearch: true });
+		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib });
+		assert.deepEqual(PiLikeList.last.options, { enableSearch: true });
 	} finally { r.done(); }
 });
 
-test("standard: Enter saves the value shown, repaints the footer for a footer item, and a second Enter does nothing", async () => {
-	const r = rig();
-	try {
-		const repaints: boolean[] = [];
-		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib, onUsageStatus: () => repaints.push(r.settings.usageStatus()) });
-		const c = r.component();
-		c.handleInput(DOWN); c.handleInput(DOWN);
-		c.handleInput(" "); c.handleInput(ENTER);
-		assert.equal(JSON.parse(readFileSync(r.file, "utf8")).status.usage, false);
-		assert.deepEqual(repaints, [false]);
-		assert.equal(rowOf(c, "Usage in status bar"), "> Usage in status bar: off");
-		c.handleInput(ENTER);
-		c.handleInput(ENTER);
-		assert.deepEqual(repaints, [false]);
-		assert.equal(r.settings.usageStatus(), false, "Enter with nothing pending does not cycle");
-		assert.equal(rowOf(c, "Usage in status bar"), "> Usage in status bar: off");
-		// a non-footer item saves without a repaint
-		c.handleInput(UP); c.handleInput(UP);
-		c.handleInput(" "); c.handleInput(ENTER);
-		assert.equal(r.settings.notify().warning, false);
-		assert.deepEqual(repaints, [false]);
-		assert.deepEqual(r.notes, []);
-	} finally { r.done(); }
-});
+for (const [name, key] of [["Enter", ENTER], ["Space", " "]] as const) {
+	test(`stock: ${name} on an on/off item saves it at once and repaints the footer for a footer item, without a '(Enter to save)' mark`, async () => {
+		const r = rig();
+		try {
+			const repaints: boolean[] = [];
+			await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib, onUsageStatus: () => repaints.push(r.settings.usageStatus()) });
+			const c = r.component();
+			c.handleInput(DOWN); c.handleInput(DOWN); // Usage in status bar (on by default)
+			c.handleInput(key);
+			assert.equal(rowOf(c, "Usage in status bar"), "> Usage in status bar: off");
+			assert.equal(JSON.parse(readFileSync(r.file, "utf8")).status.usage, false);
+			assert.deepEqual(repaints, [false]);
+			// a second press cycles again and saves again
+			c.handleInput(key);
+			assert.equal(r.settings.usageStatus(), true);
+			assert.deepEqual(repaints, [false, true]);
+			// a non-footer item saves without a repaint
+			c.handleInput(UP); c.handleInput(UP);
+			c.handleInput(key);
+			assert.equal(r.settings.notify().warning, false);
+			assert.deepEqual(repaints, [false, true]);
+			assert.deepEqual(r.notes, []);
+			assert.equal(r.closed(), 0);
+			assert.equal(c.render(80).some((l: string) => l.includes("Enter to save")), false);
+		} finally { r.done(); }
+	});
+}
 
-test("standard: a failed save on Enter warns as before and keeps the value shown", async () => {
+test("stock: a failed save warns and the value shown stays", async () => {
 	const r = rig();
 	try {
 		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib, settings: { ...r.settings, setNotify: () => false } as any });
 		const c = r.component();
-		c.handleInput(" ");
-		assert.deepEqual(r.notes, []);
 		c.handleInput(ENTER);
 		assert.deepEqual(r.notes, [["Could not save the setting; it applies until Pi restarts.", "warning"]]);
 		assert.equal(rowOf(c, "Usage warning pop-up"), "> Usage warning pop-up: off");
 	} finally { r.done(); }
 });
 
-test("standard: moving to another item or Esc discards a preview and shows the saved value; one Esc closes the menu", async () => {
+test("stock: Esc closes the menu once", async () => {
 	const r = rig();
 	try {
 		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib });
-		const c = r.component();
-		c.handleInput(" ");
-		c.handleInput(DOWN);
-		assert.equal(rowOf(c, "Usage warning pop-up"), "  Usage warning pop-up: on");
-		c.handleInput(UP); c.handleInput(" ");
-		assert.equal(rowOf(c, "Usage warning pop-up"), "> Usage warning pop-up: off (Enter to save)");
-		c.handleInput(ESC);
+		r.component().handleInput(ESC);
 		assert.equal(r.closed(), 1);
-		assert.equal(rowOf(c, "Usage warning pop-up"), "> Usage warning pop-up: on");
 		assert.equal(existsSync(r.file), false);
-		assert.equal(r.settings.notify().warning, true);
 	} finally { r.done(); }
 });
 
-test("standard: Enter still opens a submenu item (Stats, a shortcut screen); Space does nothing there; the screen's own save goes through", async () => {
+test("stock: Enter opens a submenu item (Stats, a shortcut screen) and the open screen receives the keys; its own save goes through", async () => {
 	const r = rig();
 	try {
-		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib });
+		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => ({ ...piLib, ...keys }) });
 		const c = r.component();
 		c.handleInput(UP); // wraps to the last item: Stats
-		c.handleInput(" ");
-		assert.equal(c.render(80).some((l: string) => l.includes("Claude relay stats")), false, "Space does not open it");
 		c.handleInput(ENTER);
 		assert.ok(c.render(80).some((l: string) => l.includes("Claude relay stats")));
 		c.handleInput("x"); // any key goes back
 		assert.ok(rowOf(c, "Stats"));
+		// the Refresh shortcut screen: the next key press is captured by the screen, not by the list
+		for (let i = 0; i < 8; i++) c.handleInput(DOWN); // from Stats (last) wraps to Refresh shortcut
+		c.handleInput(ENTER);
+		assert.ok(c.render(80).some((l: string) => l.includes("Press the key combination for refresh")));
+		c.handleInput("alt+r");
+		assert.deepEqual(createSettings(r.file).shortcuts(), { refresh: "alt+r" });
 		assert.equal(r.closed(), 0);
-	} finally { r.done(); }
-});
-
-test("standard: the menu's hint line says Space changes and Enter saves", async () => {
-	const r = rig();
-	try {
-		await openRelayMenu(r.ctx, { ...r.deps, loadLib: async () => piLib });
-		const lines = r.component().render(80);
-		assert.equal(lines.some((l: string) => l.includes("to change")), false);
-		assert.ok(lines.some((l: string) => l.includes("space change") && l.includes("enter save")));
 	} finally { r.done(); }
 });

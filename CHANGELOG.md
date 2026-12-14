@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- In `/claude-relay settings`, **Space** now changes an on/off or multi-value item as a preview (nothing is saved; the row reads `off (Enter to save)`) and **Enter** saves the value shown, repainting the footer when the item affects it; Enter with nothing pending does nothing. Moving to another item or **Esc** discards an unsaved value. Enter still opens **Hooks**, **Stats** and the shortcut screens, and Space does nothing there; the hint line reads `↑↓ move · space change · enter save or open · esc cancel`. Before, Enter and Space both changed and saved at once. The behavior is a reusable single file, `src/menu-standard.ts`, documented in the README's **Menu standard** note so other packages can copy it.
+- `/claude-relay settings` now has type-to-search, like Pi's `/settings`: type to filter the items by label; enter/space changes a value and saves it at once, esc closes. The menu otherwise behaves as before.
 - The `asterisk`, `star` and `keycap` status bar labels now draw as `✨`, `⭐` and `💠`. Their old glyphs (`✳️`, `✴️`, `*️⃣`) needed the U+FE0F variation selector to draw as emoji, and mobile terminals that ignore it showed plain text (`✴`). The new glyphs are emoji on their own, so they look the same everywhere; the label names and settings are unchanged.
 
 ## 0.9.0

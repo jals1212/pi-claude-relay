@@ -58,13 +58,13 @@ All are optional. Which login is used is never configured: it is the Anthropic l
 
 ### Settings menu
 
-`/claude-relay settings` opens a settings menu in the style of Pi's `/settings`. A value you save is stored per Pi space, exactly like the text commands below. Keys:
+`/claude-relay settings` opens a settings menu that works like Pi's own `/settings`: type to search, enter/space to change, esc to cancel. A value you change is saved at once, per Pi space, exactly like the text commands below. Keys:
 
+- **Type** to search the items by label (the list filters as you type),
 - **↑ ↓** move (the mouse wheel scrolls and a click selects, as in `/settings`),
-- **Space** changes an on/off or multi-value item to its next value as a **preview**: nothing is saved yet, and the row reads `off (Enter to save)`,
-- **Enter** saves the value shown (and repaints the footer when the item affects it); with nothing pending it does nothing, so a stray Enter never changes a setting,
-- moving to another item or **Esc** discards a value you did not save: the row shows the saved value again (one Esc also closes the menu),
-- **Enter** on an item that opens something (**Hooks**, **Stats**, the shortcut screens) opens it; Space does nothing there. A click on an on/off item previews it like Space.
+- **Enter** or **Space** changes an on/off or multi-value item to its next value and saves it at once (and repaints the footer when the item affects it); while a search is typed, Space is part of the query,
+- **Enter** on an item that opens something (**Hooks**, **Stats**, the shortcut screens) opens it,
+- **Esc** closes the menu.
 
 The items:
 
@@ -77,10 +77,6 @@ The items:
 - a read-only **Stats** view, the same text as `/claude-relay stats` (see [Stats](#stats)).
 
 `/claude-relay` with no arguments shows the [stats](#stats), like `/claude-relay stats`, and never opens the menu. Without an interactive terminal UI (print, JSON or RPC mode) `/claude-relay settings` prints the usage line instead. The text subcommands (`notify`, `stats`, `timing`, `status`, `refresh`, `reset`, `label`, `keepalive`, `hooks`) work everywhere and never open the menu (`hooks edit` needs Pi's dialogs and otherwise warns). The menu loads `@earendil-works/pi-tui` from Pi at the moment it opens; if that fails, a warning names the cause and the text behavior is used.
-
-#### Menu standard
-
-The keys above are one standard for menus in this family of packages: ↑↓ move · Space changes the value as a preview, without saving · Enter saves the value shown · a value not yet saved is marked "(Enter to save)" · moving to another item or Esc discards it · free-text settings open their dialog with Enter. pi-tui's own `SettingsList` has Enter and Space both change and save at once, so the relay wraps it in [`src/menu-standard.ts`](src/menu-standard.ts): a single file with no imports that other packages can copy. Give `createStandardMenu` your items, a `createList` that builds the `SettingsList` with the callbacks it passes you, and an `onSave(id, value)`; its header comment documents the keys and the interface. Enter is detected with pi-tui's `matchesKey(data, "enter")` when you pass it as `isEnter` (raw `"\r"` / `"\n"` otherwise) and Space as the raw `" "` that `SettingsList` itself tests. To know which item is selected it reads `SettingsList`'s `selectedIndex` (a private field in 1.8.0); if it is not a valid index (an integer within the items) the wrapper falls back to the stock behavior (every change saved at once).
 
 ### Settings file
 
