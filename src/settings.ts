@@ -52,9 +52,9 @@ export const RESET_WHENS: readonly ResetWhen[] = ["always", "near", "never"];
 /** How each usage window's reset time shows in the footer: `(resets in 52m)` or `↻52m`. */
 export type ResetFormat = "full" | "compact";
 export const RESET_FORMATS: readonly ResetFormat[] = ["full", "compact"];
-/** What each usage window's reset time shows in the footer: the time left (`52m`, the default) or the local clock time it resets (`17:01`; another day adds the weekday). */
-export type ResetShow = "countdown" | "clock";
-export const RESET_SHOWS: readonly ResetShow[] = ["countdown", "clock"];
+/** What each usage window's reset time shows in the footer: the time left (`52m`, the default) or the local clock time it resets, on a 12-hour (`5:01 PM`) or 24-hour (`17:01`) clock; another day adds the weekday. */
+export type ResetShow = "countdown" | "clock-12h" | "clock-24h";
+export const RESET_SHOWS: readonly ResetShow[] = ["countdown", "clock-12h", "clock-24h"];
 const oneOf = <T extends string>(values: readonly T[]) => (v: unknown): v is T => typeof v === "string" && (values as readonly string[]).includes(v);
 const isResetWhen = oneOf(RESET_WHENS);
 const isResetFormat = oneOf(RESET_FORMATS);
@@ -70,9 +70,10 @@ function toResetFormat(raw: Record<string, unknown>): ResetFormat {
 	return isResetFormat(s.resetFormat) ? s.resetFormat : "full";
 }
 
-/** A countdown by default: a missing, unreadable or unknown `status.resetShow` means `countdown`. */
+/** A countdown by default: a missing, unreadable or unknown `status.resetShow` means `countdown`; `clock`, saved by 0.10.0, reads as `clock-24h`. */
 function toResetShow(raw: Record<string, unknown>): ResetShow {
 	const s = isObj(raw.status) ? raw.status : {};
+	if (s.resetShow === "clock") return "clock-24h";
 	return isResetShow(s.resetShow) ? s.resetShow : "countdown";
 }
 
@@ -370,7 +371,7 @@ export const usageStatusStateLine = (on: boolean) => `Claude relay usage in stat
 export const resetStateLine = (when: ResetWhen, format: ResetFormat, show: ResetShow) => `Claude relay reset time in status bar: ${when}, ${format}, ${show}`;
 export const keepaliveStateLine = (k: KeepaliveSettings) => `Claude relay cache keepalive: ${k.enabled ? "on" : "off"} (a ping every ${k.intervalMinutes} min of idle time, up to ${k.maxIdleMinutes} min)`;
 export const statusLabelStateLine = (label: StatusLabel) => `Claude relay status bar label: ${label}`;
-export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+export const COMMAND_USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock-12h|clock-24h] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 /** What `/claude-relay refresh` (and the refresh shortcut, when it has something to say) tells for each result of repainting the usage line. */
 export const refreshMessage = (result: "painted" | "no-usage" | "usage-off") => result === "painted" ? "Claude relay: footer refreshed."

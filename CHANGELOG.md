@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- **Reset time shows** now chooses the clock's hour cycle instead of following the locale: `clock` is replaced by `clock-12h` (`(resets at 5:01 PM)`, `↻5:01 PM`) and `clock-24h` (`(resets at 17:01)`, `↻17:01`), in `/claude-relay reset show` and in `/claude-relay settings`. The day period (`PM`, `p. m.`) and the weekday of a reset on another day still follow the locale; the pop-up messages are unchanged. A `"resetShow": "clock"` saved by 0.10.0 reads as `clock-24h`; `/claude-relay reset show clock` is no longer accepted and shows the usage text.
+
 ## 0.10.0
 
 ### Added

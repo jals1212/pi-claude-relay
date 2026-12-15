@@ -269,10 +269,11 @@ test("completions offer reset, its when/format and their values", () => {
 	assert.deepEqual(relayArgumentCompletions("reset format c")?.map((i) => i.value), ["reset format compact"]);
 	assert.equal(relayArgumentCompletions("reset format full "), null);
 	assert.deepEqual(relayArgumentCompletions("reset s")?.map((i) => i.value), ["reset show"]);
-	assert.deepEqual(relayArgumentCompletions("reset show ")?.map((i) => i.value), ["reset show countdown", "reset show clock"]);
-	assert.deepEqual(relayArgumentCompletions("reset show c")?.map((i) => i.value), ["reset show countdown", "reset show clock"]);
-	assert.deepEqual(relayArgumentCompletions("reset show cl")?.map((i) => i.value), ["reset show clock"]);
-	assert.equal(relayArgumentCompletions("reset show clock "), null);
+	assert.deepEqual(relayArgumentCompletions("reset show ")?.map((i) => i.value), ["reset show countdown", "reset show clock-12h", "reset show clock-24h"]);
+	assert.deepEqual(relayArgumentCompletions("reset show c")?.map((i) => i.value), ["reset show countdown", "reset show clock-12h", "reset show clock-24h"]);
+	assert.deepEqual(relayArgumentCompletions("reset show cl")?.map((i) => i.value), ["reset show clock-12h", "reset show clock-24h"]);
+	assert.deepEqual(relayArgumentCompletions("reset show clock-1")?.map((i) => i.value), ["reset show clock-12h"]);
+	assert.equal(relayArgumentCompletions("reset show clock-24h "), null);
 });
 
 test("status.resetShow is countdown by default; a missing, corrupt or unknown value means countdown; the others keep their value", () => inTmp((dir) => {
@@ -281,45 +282,60 @@ test("status.resetShow is countdown by default; a missing, corrupt or unknown va
 	writeFileSync(file, "garbage");
 	assert.equal(createSettings(file).resetShow(), "countdown");
 	for (const v of [{ resetShow: "CLOCK" }, { resetShow: "hours" }, { resetShow: 1 }, { resetShow: null }, "clock", {}]) { writeFileSync(file, JSON.stringify({ status: v })); assert.equal(createSettings(file).resetShow(), "countdown", JSON.stringify(v)); }
-	writeFileSync(file, JSON.stringify({ status: { resetShow: "clock", resetWhen: "near" } }));
+	writeFileSync(file, JSON.stringify({ status: { resetShow: "clock-24h", resetWhen: "near" } }));
 	const s = createSettings(file);
-	assert.deepEqual([s.resetShow(), s.resetWhen(), s.resetFormat()], ["clock", "near", "full"]);
+	assert.deepEqual([s.resetShow(), s.resetWhen(), s.resetFormat()], ["clock-24h", "near", "full"]);
+	writeFileSync(file, JSON.stringify({ status: { resetShow: "clock-12h" } }));
+	assert.equal(createSettings(file).resetShow(), "clock-12h");
+}));
+
+test("a status.resetShow saved as 'clock' by 0.10.0 reads as clock-24h and is left as saved until the next change", () => inTmp((dir) => {
+	const file = join(dir, "s.json");
+	writeFileSync(file, JSON.stringify({ status: { resetShow: "clock" } }));
+	const s = createSettings(file);
+	assert.equal(s.resetShow(), "clock-24h");
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock" } });
+	assert.equal(s.setResetShow("clock-12h"), true);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock-12h" } });
 }));
 
 test("setResetShow persists status.resetShow next to the other status keys and unknown keys", () => inTmp((dir) => {
 	const file = join(dir, "s.json");
 	writeFileSync(file, JSON.stringify({ other: 1, status: { usage: false, future: "x", resetFormat: "compact" } }));
 	const s = createSettings(file);
-	assert.equal(s.setResetShow("clock"), true);
-	assert.equal(s.resetShow(), "clock");
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, status: { usage: false, future: "x", resetFormat: "compact", resetShow: "clock" } });
+	assert.equal(s.setResetShow("clock-24h"), true);
+	assert.equal(s.resetShow(), "clock-24h");
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: 1, status: { usage: false, future: "x", resetFormat: "compact", resetShow: "clock-24h" } });
 	const t = createSettings(file);
-	assert.deepEqual([t.resetShow(), t.resetFormat(), t.usageStatus()], ["clock", "compact", false]);
+	assert.deepEqual([t.resetShow(), t.resetFormat(), t.usageStatus()], ["clock-24h", "compact", false]);
 }));
 
-test("/claude-relay reset show countdown|clock sets, repaints and names all three; invalid input warns and changes nothing", () => inTmp((dir) => {
+test("/claude-relay reset show countdown|clock-12h|clock-24h sets, repaints and names all three; invalid input warns and changes nothing", () => inTmp((dir) => {
 	const file = join(dir, "s.json");
 	const s = createSettings(file);
 	const notes: [string, string | undefined][] = [];
 	let repaints = 0;
 	const run = (args: string) => runRelayCommand(args, s, { notify: (m, t) => notes.push([m, t]) }, undefined, undefined, () => repaints++);
-	run("reset show Clock");
-	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock", "info"]);
-	assert.equal(repaints, 1);
+	run("reset show Clock-12H");
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock-12h", "info"]);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock-12h" } });
+	run("reset show clock-24h");
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock-24h", "info"]);
+	assert.equal(repaints, 2);
 	run("reset");
-	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock", "info"]);
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock" } });
-	for (const bad of ["reset show", "reset show hours", "reset show full", "reset show clock now", "reset show always"]) {
+	assert.deepEqual(notes.pop(), ["Claude relay reset time in status bar: always, full, clock-24h", "info"]);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock-24h" } });
+	for (const bad of ["reset show", "reset show hours", "reset show full", "reset show clock-24h now", "reset show always", "reset show clock", "reset show clock-12", "reset show 24h"]) {
 		run(bad);
 		assert.deepEqual(notes.pop(), [COMMAND_USAGE, "warning"], bad);
 	}
-	assert.equal(repaints, 1);
-	assert.equal(s.resetShow(), "clock");
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock" } });
+	assert.equal(repaints, 2);
+	assert.equal(s.resetShow(), "clock-24h");
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { status: { resetShow: "clock-24h" } });
 	run("reset show countdown");
 	assert.equal(s.resetShow(), "countdown");
-	assert.equal(repaints, 2);
-	assert.match(COMMAND_USAGE, /reset \[when always\|near\|never\] \[format full\|compact\] \[show countdown\|clock\] \| label/);
+	assert.equal(repaints, 3);
+	assert.match(COMMAND_USAGE, /reset \[when always\|near\|never\] \[format full\|compact\] \[show countdown\|clock-12h\|clock-24h\] \| label/);
 }));
 
 test("status label is claude by default; a missing, corrupt or unknown status.label means claude; it persists next to the other status keys", () => inTmp((dir) => {

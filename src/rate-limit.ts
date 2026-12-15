@@ -61,9 +61,17 @@ function relative(ms: number): string {
 	return restHours ? `${days}d ${restHours}h` : `${days}d`;
 }
 
-function clock(resetMs: number, nowMs: number): string {
+/** Hour cycle of a clock time: `h12` (`5:01 PM`), `h23` (`17:01`), or the locale's default when absent (the pop-up messages). */
+type HourCycle = "h12" | "h23";
+const TIME_FORMAT: Record<HourCycle | "locale", Intl.DateTimeFormatOptions> = {
+	h12: { hour: "numeric", minute: "2-digit", hourCycle: "h12" },
+	h23: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
+	locale: { hour: "2-digit", minute: "2-digit" },
+};
+
+function clock(resetMs: number, nowMs: number, cycle?: HourCycle): string {
 	const d = new Date(resetMs);
-	const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	const time = d.toLocaleTimeString([], TIME_FORMAT[cycle ?? "locale"]);
 	return d.toDateString() === new Date(nowMs).toDateString() ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
@@ -88,8 +96,11 @@ const resetMsOf = (v: string | undefined) => { const n = v === undefined || v ==
 export interface ResetOptions { when: ResetWhen; format: ResetFormat; show?: ResetShow }
 export const DEFAULT_RESET: ResetOptions = { when: "always", format: "full", show: "countdown" };
 
-/** The reset time as the footer words it: `in 52m` (countdown) or `at 17:01` (clock; another day adds the weekday). */
-const resetWhenText = (resetMs: number, nowMs: number, show: ResetShow | undefined) => (show === "clock" ? `at ${clock(resetMs, nowMs)}` : `in ${relative(resetMs - nowMs)}`);
+const hourCycleOf = (show: ResetShow | undefined): HourCycle | undefined => (show === "clock-12h" ? "h12" : show === "clock-24h" ? "h23" : undefined);
+/** The footer's reset time: the countdown (`52m`) or the clock time (`5:01 PM` / `17:01`; another day adds the weekday). */
+const resetTime = (resetMs: number, nowMs: number, show: ResetShow | undefined) => { const cycle = hourCycleOf(show); return cycle ? clock(resetMs, nowMs, cycle) : relative(resetMs - nowMs); };
+/** The reset time as the footer words it: `in 52m` (countdown) or `at 17:01` (clock). */
+const resetWhenText = (resetMs: number, nowMs: number, show: ResetShow | undefined) => `${hourCycleOf(show) ? "at" : "in"} ${resetTime(resetMs, nowMs, show)}`;
 
 /**
  * Footer segments for the usage windows. A window `show` picks gets its own reset time (`(resets in 52m)` / `↻52m`),
@@ -104,7 +115,7 @@ function windowSegments(get: (name: string) => string | undefined, nowMs: number
 		const ms = !show(abbr) ? undefined : resetMsOf(get(`${abbr}-reset`));
 		if (ms !== undefined) {
 			withReset = true;
-			const text = format === "compact" ? `↻${shows === "clock" ? clock(ms, nowMs) : relative(ms - nowMs)}` : `(resets ${resetWhenText(ms, nowMs, shows)})`;
+			const text = format === "compact" ? `↻${resetTime(ms, nowMs, shows)}` : `(resets ${resetWhenText(ms, nowMs, shows)})`;
 			seg.push({ text: " " }, warn ? { text, color: "warning" } : { text });
 		}
 		return [seg];

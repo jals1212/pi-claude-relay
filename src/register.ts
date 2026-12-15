@@ -146,7 +146,7 @@ export function registerRelay(pi: Pick<ExtensionAPI, "registerProvider" | "on" |
 	}) as any);
 	pi.on("agent_settled" as any, ((_event: any, ctx: any) => { try { hooks.settled(ctx); } catch { /* ignore */ } }) as any);
 	pi.registerCommand("claude-relay", {
-		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
+		description: "Claude relay stats (no arguments: prompt cache and latency), settings menu, the latency timing switch, usage in the status bar and the cache keepalive switch: /claude-relay [stats | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock-12h|clock-24h] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]]",
 		getArgumentCompletions: relayArgumentCompletions,
 		handler: async (args, ctx) => {
 			const run = (text: string) => runRelayCommand(text, settings, ctx?.ui as any, provider.stats, timing, () => rateLimit.refresh(ctx as any), hooks, () => rateLimit.repaint(ctx as any));

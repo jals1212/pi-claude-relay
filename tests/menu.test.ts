@@ -297,34 +297,34 @@ test("openRelayMenu: changing either reset setting repaints the footer at once",
 	} finally { r.done(); }
 });
 
-test("menu: 'Reset time shows' cycles countdown/clock, countdown by default, right after the reset format", () => {
+test("menu: 'Reset time shows' cycles countdown/clock-12h/clock-24h, countdown by default, right after the reset format", () => {
 	const r = rig();
 	try {
 		let items = menuItems(r.deps, truncate);
 		const i = items.findIndex((x) => x.id === MENU_IDS.resetShow);
 		assert.equal(MENU_IDS.resetShow, "status.resetShow");
-		assert.deepEqual([items[i].label, items[i].currentValue, items[i].values], ["Reset time shows", "countdown", ["countdown", "clock"]]);
+		assert.deepEqual([items[i].label, items[i].currentValue, items[i].values], ["Reset time shows", "countdown", ["countdown", "clock-12h", "clock-24h"]]);
 		assert.match(items[i].description ?? "", /countdown/);
 		assert.match(items[i].description ?? "", /clock/);
 		assert.equal(items[i - 1].id, MENU_IDS.resetFormat);
 		assert.equal(items[i + 1].id, MENU_IDS.label);
-		r.settings.setResetShow("clock");
+		r.settings.setResetShow("clock-24h");
 		items = menuItems(r.deps, truncate);
-		assert.equal(items[i].currentValue, "clock");
+		assert.equal(items[i].currentValue, "clock-24h");
 	} finally { r.done(); }
 });
 
 test("applyMenuChange sets reset show and persists it; other items' values are rejected, and the other reset items are unaffected", () => {
 	const r = rig();
 	try {
-		assert.equal(applyMenuChange(MENU_IDS.resetShow, "clock", r.settings), true);
-		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { status: { resetShow: "clock" } });
+		assert.equal(applyMenuChange(MENU_IDS.resetShow, "clock-24h", r.settings), true);
+		assert.deepEqual(JSON.parse(readFileSync(r.file, "utf8")), { status: { resetShow: "clock-24h" } });
 		assert.equal(applyMenuChange(MENU_IDS.resetShow, "full", r.settings), undefined);
 		assert.equal(applyMenuChange(MENU_IDS.resetShow, "on", r.settings), undefined);
-		assert.equal(applyMenuChange(MENU_IDS.resetFormat, "clock", r.settings), undefined);
-		assert.equal(applyMenuChange(MENU_IDS.resetWhen, "clock", r.settings), undefined);
-		assert.equal(createSettings(r.file).resetShow(), "clock");
-		assert.equal(r.settings.resetShow(), "clock");
+		assert.equal(applyMenuChange(MENU_IDS.resetFormat, "clock-24h", r.settings), undefined);
+		assert.equal(applyMenuChange(MENU_IDS.resetWhen, "clock-24h", r.settings), undefined);
+		assert.equal(createSettings(r.file).resetShow(), "clock-24h");
+		assert.equal(r.settings.resetShow(), "clock-24h");
 	} finally { r.done(); }
 });
 
@@ -333,10 +333,10 @@ test("openRelayMenu: changing reset show repaints the footer at once, also when 
 	try {
 		const seen: string[] = [];
 		await openRelayMenu(r.ctx, { ...r.deps, onUsageStatus: () => seen.push(r.settings.resetShow()) });
-		FakeList.last.onChange(MENU_IDS.resetShow, "clock");
+		FakeList.last.onChange(MENU_IDS.resetShow, "clock-24h");
 		FakeList.last.onChange(MENU_IDS.resetShow, "countdown");
 		FakeList.last.onChange(MENU_IDS.resetShow, "bogus");
-		assert.deepEqual(seen, ["clock", "countdown"]);
+		assert.deepEqual(seen, ["clock-24h", "countdown"]);
 		assert.deepEqual(r.notes, []);
 	} finally { r.done(); }
 });

@@ -125,7 +125,7 @@ test("opted out: no login status", () => {
 
 // --- /claude-relay notify (S6) ---
 const STATE = (w: string, l: string) => `Claude relay notifications: warning ${w}, limit ${l}`;
-const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
+const USAGE = "Usage: /claude-relay stats (default) | settings | notify [warning|limit] [on|off] | timing [on|off] | status [on|off] | refresh | reset [when always|near|never] [format full|compact] [show countdown|clock-12h|clock-24h] | label [claude|relay|loop|asterisk|star|keycap] | keepalive [on|off] | hooks [test|edit]";
 
 function tmpSettings() {
 	const dir = mkdtempSync(join(tmpdir(), "relay-settings-"));
@@ -158,9 +158,9 @@ test("registers the claude-relay command with a description and argument complet
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("timing ")), ["timing on", "timing off"]);
 		assert.ok(/timing/.test(cmd.description) && /notify/.test(cmd.description) && /stats/.test(cmd.description));
 		assert.match(cmd.description, /keepalive/);
-		assert.match(cmd.description, /reset \[when always\|near\|never\] \[format full\|compact\] \[show countdown\|clock\]/);
+		assert.match(cmd.description, /reset \[when always\|near\|never\] \[format full\|compact\] \[show countdown\|clock-12h\|clock-24h\]/);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("reset ")), ["reset when", "reset format", "reset show"]);
-		assert.deepEqual(labels(await cmd.getArgumentCompletions("reset show ")), ["reset show countdown", "reset show clock"]);
+		assert.deepEqual(labels(await cmd.getArgumentCompletions("reset show ")), ["reset show countdown", "reset show clock-12h", "reset show clock-24h"]);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("st")), ["stats", "status"]);
 		assert.equal(await cmd.getArgumentCompletions("stats "), null);
 		assert.deepEqual(labels(await cmd.getArgumentCompletions("notify ")), ["notify warning", "notify limit"]);
@@ -700,16 +700,16 @@ test("status off restores the login line at once and keeps usage out of the foot
 	} finally { t.done(); }
 });
 
-test("reset show clock repaints the footer at once with clock times; countdown brings the countdown back; the choice survives a fresh registerRelay", async () => {
+test("reset show clock-24h repaints the footer at once with clock times; countdown brings the countdown back; the choice survives a fresh registerRelay", async () => {
 	const t = tmpSettings();
 	try {
 		const { run, notes, status, handlers, ctx } = statusSetup(t.file);
 		handlers.after_provider_response(rejected(), ctx);
 		assert.match(status.at(-1)[1], /^Claude limit reached · resets in /);
-		await run("reset show clock");
-		assert.deepEqual(notes.at(-1), ["Claude relay reset time in status bar: always, full, clock", "info"]);
+		await run("reset show clock-24h");
+		assert.deepEqual(notes.at(-1), ["Claude relay reset time in status bar: always, full, clock-24h", "info"]);
 		assert.match(status.at(-1)[1], /^Claude limit reached · resets at (?:\p{L}+\.? )?\d/u);
-		assert.deepEqual(JSON.parse(readFileSync(t.file, "utf8")), { status: { resetShow: "clock" } });
+		assert.deepEqual(JSON.parse(readFileSync(t.file, "utf8")), { status: { resetShow: "clock-24h" } });
 		const b = statusSetup(t.file);
 		b.handlers.after_provider_response(rejected(), b.ctx);
 		assert.match(b.status.at(-1)[1], /^Claude limit reached · resets at (?:\p{L}+\.? )?\d/u);
